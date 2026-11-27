@@ -16,7 +16,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import joblib
 import numpy as np
@@ -164,15 +164,26 @@ def stage_train(
     quiet: bool = False,
     create_ensemble: bool = False,
     top_k: int = 3,
+    advanced_features: bool = False,
 ) -> Dict:
     """Train model(s) on a dataset. If model_name is None, trains all baselines."""
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
     train_df, val_df, test_df = split_data(df, time_col, train_ratio, val_ratio, test_ratio)
 
-    X_train, y_train = prepare_features_target(train_df, target_col=target_col)
-    X_val, y_val = prepare_features_target(val_df, target_col=target_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
+    # Fit target encoders on training data only
+    X_train, y_train, target_encoders = prepare_features_target(
+        train_df, target_col=target_col, add_advanced_features=advanced_features, fit_encoders=True, return_encoders=True
+    )
+    # Transform val/test using fitted encoders
+    X_val, y_val, _ = prepare_features_target(
+        val_df, target_col=target_col, add_advanced_features=advanced_features,
+        target_encoders=target_encoders, fit_encoders=False, return_encoders=True
+    )
+    X_test, y_test, _ = prepare_features_target(
+        test_df, target_col=target_col, add_advanced_features=advanced_features,
+        target_encoders=target_encoders, fit_encoders=False, return_encoders=True
+    )
 
     class_weight_params = handle_class_imbalance(
         X_train, y_train, method=class_weight_method
@@ -215,6 +226,7 @@ def stage_train(
                     "train_shape": list(X_train.shape),
                     "test_shape": list(X_test.shape),
                     "feature_names": X_train.columns.tolist(),
+                    "advanced_features": advanced_features,
                 }
                 save_model(model, model_path, metadata=meta)
                 log(f"  Saved model -> {model_path}")
@@ -236,6 +248,7 @@ def stage_train(
                 class_weight_method=class_weight_method,
                 save=save,
                 quiet=quiet,
+                advanced_features=advanced_features,
             )
             results["ensemble"] = ensemble_results
         except Exception as exc:  # noqa: BLE001
@@ -251,21 +264,26 @@ def stage_evaluate(
     model_path: Optional[Path] = None,
 ) -> Dict:
     """Evaluate a saved model on the test split."""
-    df, time_col, target_col = load_dataset(dataset)
-    _, _, test_df = split_data(df, time_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
-
+    # Load metadata first to check if advanced features were used
     if model_path is None:
         model_path = MODELS_DIR / f"{dataset}_{model_name}.joblib"
     if not model_path.exists():
         raise PipelineError(f"Model not found: {model_path}")
 
-    model = joblib.load(model_path)
     metadata = None
     meta_path = model_path.with_suffix(".json")
     if meta_path.exists():
         with open(meta_path) as f:
             metadata = json.load(f)
+
+    # Use advanced features if model was trained with them
+    use_advanced = metadata.get("advanced_features", False) if metadata else False
+
+    df, time_col, target_col = load_dataset(dataset)
+    _, _, test_df = split_data(df, time_col)
+    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
+
+    model = joblib.load(model_path)
 
     test_metrics = evaluate_model(model, X_test, y_test)
     best_threshold, threshold_metrics = find_optimal_threshold(
@@ -359,17 +377,27 @@ def stage_shap(
     except ImportError as exc:
         raise PipelineError("shap is required for this stage. `pip install shap`") from exc
 
-    df, time_col, target_col = load_dataset(dataset)
-    _, _, test_df = split_data(df, time_col)
-    train_df, _, _ = split_data(df, time_col, train_ratio=0.8, val_ratio=0.0, test_ratio=0.2)
-
-    X_train, _ = prepare_features_target(train_df, target_col=target_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
-
+    # Load metadata first to check if advanced features were used
     if model_path is None:
         model_path = MODELS_DIR / f"{dataset}_{model_name}.joblib"
     if not model_path.exists():
         raise PipelineError(f"Model not found: {model_path}")
+
+    metadata = None
+    meta_path = model_path.with_suffix(".json")
+    if meta_path.exists():
+        with open(meta_path) as f:
+            metadata = json.load(f)
+
+    # Use advanced features if model was trained with them
+    use_advanced = metadata.get("advanced_features", False) if metadata else False
+
+    df, time_col, target_col = load_dataset(dataset)
+    _, _, test_df = split_data(df, time_col)
+    train_df, _, _ = split_data(df, time_col, train_ratio=0.8, val_ratio=0.0, test_ratio=0.2)
+
+    X_train, _ = prepare_features_target(train_df, target_col=target_col, add_advanced_features=use_advanced)
+    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
 
     model = joblib.load(model_path)
 
@@ -501,15 +529,16 @@ def stage_ensemble(
     class_weight_method: str = "class_weight",
     save: bool = True,
     quiet: bool = False,
+    advanced_features: bool = False,
 ) -> Dict:
     """Create ensemble from top-k models weighted by validation PR-AUC."""
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
     train_df, val_df, test_df = split_data(df, time_col, train_ratio, val_ratio, test_ratio)
 
-    X_train, y_train = prepare_features_target(train_df, target_col=target_col)
-    X_val, y_val = prepare_features_target(val_df, target_col=target_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
+    X_train, y_train = prepare_features_target(train_df, target_col=target_col, add_advanced_features=advanced_features)
+    X_val, y_val = prepare_features_target(val_df, target_col=target_col, add_advanced_features=advanced_features)
+    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=advanced_features)
 
     class_weight_params = handle_class_imbalance(
         X_train, y_train, method=class_weight_method
@@ -755,6 +784,8 @@ def build_arg_parser(config: Optional[Dict] = None) -> argparse.ArgumentParser:
                          help="Create ensemble from top-k models after training")
     p_train.add_argument("--top-k", type=int, default=train_cfg.get("top_k", 3),
                          help="Number of top models for ensemble")
+    p_train.add_argument("--advanced-features", action="store_true", default=train_cfg.get("advanced_features", False),
+                         help="Enable advanced feature engineering (target encoding, V-column features, etc.)")
 
     p_eval = sub.add_parser("evaluate", help="Evaluate a saved model on test split")
     p_eval.add_argument("--model", required=True, help="Model name (e.g. lightgbm)")
@@ -787,6 +818,8 @@ def build_arg_parser(config: Optional[Dict] = None) -> argparse.ArgumentParser:
     p_ensemble.add_argument("--val-ratio", type=float, default=train_cfg.get("val_ratio", 0.15), help="Validation split ratio")
     p_ensemble.add_argument("--test-ratio", type=float, default=train_cfg.get("test_ratio", 0.15), help="Test split ratio")
     p_ensemble.add_argument("--no-save", action="store_true", help="Do not persist ensemble")
+    p_ensemble.add_argument("--advanced-features", action="store_true", default=train_cfg.get("advanced_features", False),
+                           help="Enable advanced feature engineering (target encoding, V-column features, etc.)")
 
     p_river_drift = sub.add_parser("river-drift", help="Run River-based streaming concept drift detection")
     river_detectors_cfg = config.get("river_drift", {}).get("detectors", ['adwin', 'ddm', 'eddm', 'hddm_a', 'hddm_w', 'kswin'])
@@ -830,6 +863,8 @@ def build_arg_parser(config: Optional[Dict] = None) -> argparse.ArgumentParser:
                        help="Create ensemble from top-k models after training")
     p_all.add_argument("--top-k", type=int, default=run_all_cfg.get("top_k", 3),
                        help="Number of top models for ensemble")
+    p_all.add_argument("--advanced-features", action="store_true", default=run_all_cfg.get("advanced_features", False),
+                       help="Enable advanced feature engineering (target encoding, V-column features, etc.)")
 
     return parser
 
@@ -858,6 +893,7 @@ def main(argv: Optional[list] = None) -> int:
                 quiet=args.quiet,
                 create_ensemble=getattr(args, 'create_ensemble', False),
                 top_k=getattr(args, 'top_k', 3),
+                advanced_features=getattr(args, 'advanced_features', False),
             )
         elif args.stage == "retrain":
             stage_retrain(
@@ -892,7 +928,19 @@ def main(argv: Optional[list] = None) -> int:
                 max_background=args.max_background,
                 max_samples=args.max_samples,
             )
+        elif args.stage == "ensemble":
+            stage_ensemble(
+                dataset=args.dataset,
+                train_ratio=args.train_ratio,
+                val_ratio=args.val_ratio,
+                test_ratio=args.test_ratio,
+                top_k=args.top_k,
+                save=not args.no_save,
+                quiet=args.quiet,
+                advanced_features=getattr(args, 'advanced_features', False),
+            )
         elif args.stage == "run-all":
+            adv = getattr(args, 'advanced_features', False)
             stage_train(
                 dataset=args.dataset,
                 model_name=args.model,
@@ -903,6 +951,7 @@ def main(argv: Optional[list] = None) -> int:
                 quiet=args.quiet,
                 create_ensemble=getattr(args, 'create_ensemble', False),
                 top_k=getattr(args, 'top_k', 3),
+                advanced_features=adv,
             )
             stage_evaluate(dataset=args.dataset, model_name=args.model)
             stage_drift(dataset=args.dataset)

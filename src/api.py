@@ -52,7 +52,8 @@ def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dic
 
     Caches the loaded model in memory.
     """
-    dataset = {"ieee-cis": "ieee"}.get(dataset, dataset)
+    dataset = str({"ieee-cis": "ieee"}.get(dataset, dataset))
+    model_name = str(model_name)
     key = f"{dataset}_{model_name}"
     if key not in _model_cache:
         model_path = MODELS_DIR / f"{key}.joblib"
@@ -166,6 +167,20 @@ async def predict(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
+async def root(request: Request) -> JSONResponse:
+    """Root endpoint with API info."""
+    return JSONResponse({
+        "service": "UPI Fraud Detection API",
+        "version": "1.0.0",
+        "endpoints": {
+            "GET /health": "Health check",
+            "POST /predict": "Fraud risk scoring from features",
+            "POST /predict_screenshot": "Fraud risk from PhonePe/GPay screenshot",
+        },
+        "docs": "See README.md for usage examples",
+    })
+
+
 async def predict_screenshot(request: Request) -> JSONResponse:
     """Fraud risk prediction from payment screenshot.
 
@@ -191,23 +206,23 @@ async def predict_screenshot(request: Request) -> JSONResponse:
         }
     """
     try:
-        model_name = "lightgbm"
-        dataset = "ieee-cis"
-        image_file = None
-        image_path = None
+        model_name: str = "lightgbm"
+        dataset: str = "ieee-cis"
+        image_file: Optional[Any] = None
+        image_path: Optional[str] = None
 
         # Try multipart form data first
         content_type = request.headers.get("content-type", "")
         if content_type.startswith("multipart/form-data"):
             form = await request.form()
-            dataset = form.get("dataset", "ieee-cis")
-            model_name = form.get("model", "lightgbm")
+            dataset = str(form.get("dataset", "ieee-cis"))
+            model_name = str(form.get("model", "lightgbm"))
             image_file = form.get("image")
 
             if image_file:
                 # Save uploaded file to temp location
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
-                    tmp.write(await image_file.read())
+                    tmp.write(await image_file.read())  # type: ignore[union-attr]
                     image_path = tmp.name
         else:
             # Try JSON with base64
@@ -307,6 +322,7 @@ async def predict_screenshot(request: Request) -> JSONResponse:
 
 app = Starlette(
     routes=[
+        Route("/", root, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
         Route("/predict", predict, methods=["POST"]),
         Route("/predict_screenshot", predict_screenshot, methods=["POST"]),
