@@ -7,6 +7,7 @@ for label-free drift monitoring on features and model scores.
 
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
+from collections import deque
 import json
 import threading
 import numpy as np
@@ -193,17 +194,20 @@ class DriftMonitor:
         ks_threshold: float = 0.05,
         bins: int = 10,
         bin_method: str = 'quantile',
+        max_alerts: int = 10000,
     ):
         self.psi_threshold = psi_threshold
         self.ks_threshold = ks_threshold
         self.bins = bins
         self.bin_method = bin_method
+        self.max_alerts = max_alerts
 
         self.reference_data = None
         self.feature_cols: Optional[List[str]] = None
         self.score_col: Optional[str] = None
         self.fitted = False
-        self.alerts_log: List[Dict[str, Any]] = []
+        # Use deque for automatic pruning of old alerts
+        self.alerts_log: deque = deque(maxlen=max_alerts)
         self._lock = threading.RLock()
 
     def fit(

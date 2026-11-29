@@ -10,8 +10,8 @@ from typing import Dict, Optional, Tuple, Any, List
 import re
 import json
 import mimetypes
-import signal
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 import numpy as np
 import pandas as pd
@@ -70,11 +70,6 @@ def _validate_image_file(image_path: Path) -> None:
         if isinstance(e, ScreenshotParserError):
             raise
         raise ScreenshotParserError(f"Cannot validate image dimensions: {e}")
-
-
-def _timeout_handler(signum, frame):
-    """Signal handler for OCR timeout."""
-    raise OCRTimeoutError(f"OCR timed out after {OCR_TIMEOUT_SECONDS} seconds")
 
 
 @dataclass
@@ -266,24 +261,20 @@ class ScreenshotParser:
         # Validate image before processing
         _validate_image_file(image_path)
 
-        try:
-            # Set up timeout for OCR (Unix only)
-            old_handler = signal.signal(signal.SIGALRM, _timeout_handler) if hasattr(signal, 'SIGALRM') else None
-            if old_handler is not None:
-                signal.alarm(OCR_TIMEOUT_SECONDS)
+        # Cross-platform timeout using ThreadPoolExecutor (works on Windows too)
+        def _run_ocr():
+            image = Image.open(image_path)  # type: ignore[assignment]
+            # Enhance image for better OCR
+            image = image.convert('RGB')
+            return pytesseract.image_to_string(image)
 
-            try:
-                image = Image.open(image_path)  # type: ignore[assignment]
-                # Enhance image for better OCR
-                image = image.convert('RGB')
-                text = pytesseract.image_to_string(image)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(_run_ocr)
+                text = future.result(timeout=OCR_TIMEOUT_SECONDS)
                 return text.strip()
-            finally:
-                if old_handler is not None:
-                    signal.alarm(0)
-                    signal.signal(signal.SIGALRM, old_handler)
-        except OCRTimeoutError:
-            raise
+        except FuturesTimeoutError:
+            raise OCRTimeoutError(f"OCR timed out after {OCR_TIMEOUT_SECONDS} seconds")
         except Exception as e:
             raise ScreenshotParserError(f"OCR failed: {e}")
 

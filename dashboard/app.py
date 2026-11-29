@@ -28,18 +28,43 @@ import json
 import warnings
 warnings.filterwarnings('ignore')
 
-from data_prep import load_ieee_cis, load_paysim, prepare_features_target
+from data_prep import load_ieee_cis, load_paysim, prepare_features_target, apply_fe, prepare_xy
 from models import evaluate_model, get_model
 from drift_detection import DriftMonitor, population_stability_index, alert_key
-from shap_explainer import SHAPExplainer
-from pipeline import stage_train, stage_drift, stage_retrain
-from api import app as api_app  # API client for integration testing
 
 # Third-party imports
 from starlette.testclient import TestClient
 
+# Lazy imports for optional heavy dependencies
+def _import_pipeline():
+    try:
+        from pipeline import stage_train, stage_drift, stage_retrain
+        return stage_train, stage_drift, stage_retrain
+    except ImportError as e:
+        st.error(f"Pipeline import failed (missing dependencies): {e}")
+        return None, None, None
+
+def _import_shap_explainer():
+    try:
+        from shap_explainer import SHAPExplainer
+        return SHAPExplainer
+    except ImportError as e:
+        st.error(f"SHAP import failed (missing dependencies): {e}")
+        return None
+
+def _import_api_app():
+    try:
+        from api import app as api_app
+        return api_app
+    except ImportError as e:
+        st.error(f"API import failed (missing dependencies): {e}")
+        return None
+
 def get_api_client():
     """Lazy-load API client to ensure src is in path."""
+    api_app = _import_api_app()
+    if api_app is None:
+        return None
     return TestClient(api_app)
 
 api_client = None  # Initialized on first use
@@ -709,28 +734,6 @@ def load_model_and_data():
         model, meta = None, {}
 
     return model, meta
-
-def apply_fe(df, name):
-    """Apply feature engineering."""
-    df = df.copy()
-    if name == 'ieee-cis':
-        df['hour'] = (df['TransactionDT'] // 3600) % 24
-        df['day_of_week'] = (df['TransactionDT'] // 86400) % 7
-        df['amount_log'] = np.log1p(df['TransactionAmt'])
-        df['amount_round'] = (df['TransactionAmt'] == df['TransactionAmt'].round()).astype(int)
-        if 'card1' in df.columns:
-            df['card1_freq'] = df.groupby('card1')['card1'].transform('count')
-    return df
-
-def prepare_xy(df):
-    """Prepare X, y from dataframe."""
-    drop_cols = ['TransactionID', 'TransactionDT', 'isFraud']
-    X = df.drop(columns=[c for c in drop_cols if c in df.columns])
-    y = df['isFraud'].astype('int8') if 'isFraud' in df.columns else pd.Series(0, index=df.index)
-    # encode ALL non-numeric columns (parquet reloads M1-M9 etc. as object)
-    for col in X.select_dtypes(exclude=['number']).columns:
-        X[col] = X[col].astype('category').cat.codes
-    return X.fillna(-999), y
 
 # Sidebar
 st.sidebar.title("🛡️ UPI Fraud Detection")
@@ -1712,6 +1715,9 @@ elif page == "🚀 Pipeline Control":
             if st.button("🏋️ Train Model(s)", key="pc_train_btn", type="primary", use_container_width=True):
                 with st.spinner("Training models..."):
                     try:
+                        stage_train, _, _ = _import_pipeline()
+                        if stage_train is None:
+                            raise RuntimeError("Pipeline module unavailable")
                         result = stage_train(
                             dataset=dataset,
                             model_name=None if pc_model == "all" else pc_model,
@@ -1760,6 +1766,9 @@ elif page == "🚀 Pipeline Control":
         if st.button("🔍 Detect Drift", key="pc_drift_btn", type="primary", use_container_width=True):
             with st.spinner("Running drift detection..."):
                 try:
+                    _, stage_drift, _ = _import_pipeline()
+                    if stage_drift is None:
+                        raise RuntimeError("Pipeline module unavailable")
                     result = stage_drift(
                         dataset=dataset,
                         reference_window_days=pc_ref_days,
@@ -1819,6 +1828,9 @@ elif page == "🚀 Pipeline Control":
         if st.button("🔄 Check Drift & Retrain", key="pc_retrain_btn", type="primary", use_container_width=True):
             with st.spinner("Checking drift and retraining if needed..."):
                 try:
+                    _, _, stage_retrain = _import_pipeline()
+                    if stage_retrain is None:
+                        raise RuntimeError("Pipeline module unavailable")
                     result = stage_retrain(
                         dataset=dataset,
                         model_name=pc_retrain_model,
@@ -1964,6 +1976,10 @@ elif page == "🚀 Pipeline Control":
                 status_text = st.empty()
 
                 try:
+                    stage_train, stage_drift, stage_retrain = _import_pipeline()
+                    if stage_train is None:
+                        raise RuntimeError("Pipeline module unavailable")
+
                     status_text.text("🏋️ Training models...")
                     progress_bar.progress(20)
                     stage_train(
@@ -2094,6 +2110,9 @@ elif page == "🔍 SHAP Explanations":
 
             # Initialize SHAP explainer
             with st.spinner("Initializing SHAP explainer..."):
+                SHAPExplainer = _import_shap_explainer()
+                if SHAPExplainer is None:
+                    raise RuntimeError("SHAP module unavailable")
                 explainer = SHAPExplainer(model, X_train.sample(n=min(500, len(X_train)), random_state=42),
                                           feature_names=X_train.columns.tolist(), max_background=500)
 
@@ -2453,6 +2472,9 @@ elif page == "📈 Drift Monitoring":
         if st.button("🔍 Run Drift Detection", key="live_drift_btn", type="primary", use_container_width=True):
             with st.spinner("Running drift detection..."):
                 try:
+                    _, stage_drift, _ = _import_pipeline()
+                    if stage_drift is None:
+                        raise RuntimeError("Pipeline module unavailable")
                     result = stage_drift(
                         dataset=live_dataset,
                         reference_window_days=live_ref_days,

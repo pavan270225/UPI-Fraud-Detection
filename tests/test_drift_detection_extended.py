@@ -277,18 +277,19 @@ class TestDriftMonitor:
 
     def test_get_alerts_log_with_data(self):
         monitor = DriftMonitor()
-        monitor.alerts_log = [
-            {'type': 'feature_drift', 'column': 'f1', 'metric': 'PSI', 'value': 0.3, 'threshold': 0.2, 'timestamp': '2024-01-01'}
-        ]
+        # Use append since alerts_log is now a deque
+        monitor.alerts_log.append({
+            'type': 'feature_drift', 'column': 'f1', 'metric': 'PSI', 'value': 0.3, 'threshold': 0.2, 'timestamp': '2024-01-01'
+        })
         df = monitor.get_alerts_log()
         assert len(df) == 1
         assert df.iloc[0]['column'] == 'f1'
 
     def test_save_alerts(self, tmp_path):
         monitor = DriftMonitor()
-        monitor.alerts_log = [
-            {'type': 'feature_drift', 'column': 'f1', 'metric': 'PSI', 'value': 0.3, 'threshold': 0.2, 'timestamp': '2024-01-01'}
-        ]
+        monitor.alerts_log.append({
+            'type': 'feature_drift', 'column': 'f1', 'metric': 'PSI', 'value': 0.3, 'threshold': 0.2, 'timestamp': '2024-01-01'
+        })
         monitor.save_alerts(tmp_path / 'alerts.csv')
         assert (tmp_path / 'alerts.csv').exists()
 

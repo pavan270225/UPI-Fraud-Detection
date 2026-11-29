@@ -39,8 +39,8 @@ from screenshot_parser import parse_screenshot, ScreenshotParserError
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
 
-# Global model cache: key -> (model, metadata)
-_model_cache: Dict[str, Tuple[Any, Optional[Dict]]] = {}
+# Global model cache: key -> (model, metadata, mtime)
+_model_cache: Dict[str, Tuple[Any, Optional[Dict], float]] = {}
 
 
 def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dict]]:
@@ -51,18 +51,24 @@ def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dic
     accepts the public name ("ieee-cis"); map between them here. Also accepts
     the short name for consistency with the dashboard's Pipeline Control page.
 
-    Caches the loaded model in memory.
+    Caches the loaded model in memory. Reloads if the model file has been modified.
     """
     dataset = str({"ieee-cis": "ieee"}.get(dataset, dataset))
     model_name = str(model_name)
     key = f"{dataset}_{model_name}"
-    if key not in _model_cache:
-        model_path = MODELS_DIR / f"{key}.joblib"
-        if not model_path.exists():
-            raise FileNotFoundError(f"Model not found: {model_path}")
-        model, metadata = load_model(model_path, verify_checksum=True)
-        _model_cache[key] = (model, metadata)
-    return _model_cache[key]
+    model_path = MODELS_DIR / f"{key}.joblib"
+    if not model_path.exists():
+        raise FileNotFoundError(f"Model not found: {model_path}")
+
+    current_mtime = model_path.stat().st_mtime
+    if key in _model_cache:
+        cached_model, cached_metadata, cached_mtime = _model_cache[key]
+        if current_mtime <= cached_mtime:
+            return cached_model, cached_metadata
+
+    model, metadata = load_model(model_path, verify_checksum=True)
+    _model_cache[key] = (model, metadata, current_mtime)
+    return model, metadata
 
 
 async def health(request: Request) -> JSONResponse:

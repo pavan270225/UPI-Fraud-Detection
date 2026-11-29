@@ -344,13 +344,12 @@ def rolling_time_cv(
     # Detect potential leakage from pre-fit target encoding
     te_cols = [c for c in X.columns if c.endswith('_te')]
     if te_cols and target_encoders is None and not add_advanced_features:
-        import warnings
-        warnings.warn(
-            f"Detected {len(te_cols)} target-encoded columns (_te suffix). "
-            "These may have been fit on full data causing leakage. "
-            "Pass target_encoders or set add_advanced_features=True to refit per-fold.",
-            UserWarning,
-            stacklevel=2,
+        raise ValueError(
+            f"Detected {len(te_cols)} target-encoded columns (_te suffix) without "
+            "target_encoders or add_advanced_features=True. "
+            "This causes data leakage across folds. "
+            "Either pass pre-fit target_encoders or set add_advanced_features=True "
+            "to fit encoders per-fold on training data only."
         )
     if time_col == 'step':
         time_days = (X[time_col] // 24).astype(int)
@@ -358,7 +357,13 @@ def rolling_time_cv(
         time_days = (X[time_col] // 86400).astype(int)
     min_day, max_day = time_days.min(), time_days.max()
     total_days = max_day - min_day
-    step = (total_days - train_window - test_window) // (n_splits - 1) if n_splits > 1 else 0
+    if total_days <= train_window + test_window:
+        raise ValueError(
+            f"Data span ({total_days} days) is too small for "
+            f"train_window ({train_window}) + test_window ({test_window}). "
+            "Need more data or smaller windows."
+        )
+    step = max(1, (total_days - train_window - test_window) // (n_splits - 1) if n_splits > 1 else 1)
     results = []
 
     # Import here to avoid circular dependency
@@ -378,36 +383,41 @@ def rolling_time_cv(
         train_df = X[train_mask].copy()
         test_df = X[test_mask].copy()
 
+        # Add target column to dataframes for prepare_features_target
+        target_col_name = 'isFraud'
+        train_df[target_col_name] = y[train_mask]
+        test_df[target_col_name] = y[test_mask]
+
         # Prepare features per-fold to avoid leakage
         if add_advanced_features:
             # Fit target encoders on train fold only
             X_train, y_train, fold_encoders = prepare_features_target(
-                train_df, target_col=None, add_features=True,
+                train_df, target_col=target_col_name, add_features=True,
                 add_advanced_features=True, target_encoders=None,
                 fit_encoders=True, return_encoders=True,
             )
             # Transform test using train fold's encoders
-            X_test, _, _ = prepare_features_target(
-                test_df, target_col=None, add_features=True,
+            X_test, y_test, _ = prepare_features_target(
+                test_df, target_col=target_col_name, add_features=True,
                 add_advanced_features=True, target_encoders=fold_encoders,
                 fit_encoders=False, return_encoders=True,
             )
         elif target_encoders is not None:
             # Use provided pre-fit encoders
             X_train, y_train, _ = prepare_features_target(
-                train_df, target_col=None, add_features=True,
+                train_df, target_col=target_col_name, add_features=True,
                 add_advanced_features=True, target_encoders=target_encoders,
                 fit_encoders=False, return_encoders=True,
             )
-            X_test, _, _ = prepare_features_target(
-                test_df, target_col=None, add_features=True,
+            X_test, y_test, _ = prepare_features_target(
+                test_df, target_col=target_col_name, add_features=True,
                 add_advanced_features=True, target_encoders=target_encoders,
                 fit_encoders=False, return_encoders=True,
             )
         else:
             # No advanced features - just basic prep, drop time_col
-            X_train = train_df.drop(columns=[time_col])
-            X_test = test_df.drop(columns=[time_col])
+            X_train = train_df.drop(columns=[time_col, target_col_name])
+            X_test = test_df.drop(columns=[time_col, target_col_name])
             y_train = y[train_mask]
             y_test = y[test_mask]
 

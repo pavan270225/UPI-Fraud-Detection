@@ -208,17 +208,53 @@ class TestRollingTimeCV:
     def test_rolling_time_cv_with_step_time_col(self):
         from lightgbm import LGBMClassifier
         np.random.seed(42)
-        n = 200
+        n = 500  # 500 hours = ~21 days of data
         X = pd.DataFrame({
             'f1': np.random.rand(n),
             'f2': np.random.rand(n),
-            'step': np.arange(n) // 24,
+            'step': np.arange(n),  # step is in hours, code converts to days
         })
         y = pd.Series(np.random.binomial(1, 0.1, n))
 
-        results = rolling_time_cv(X, y, 'lightgbm', n_splits=2, train_window=50, test_window=20, time_col='step')
+        # Use smaller windows that fit in ~21 days of data
+        results = rolling_time_cv(X, y, 'lightgbm', n_splits=2, train_window=8, test_window=3, time_col='step')
 
         assert len(results) <= 2
+
+    def test_rolling_time_cv_target_encoding_leakage_raises(self):
+        """Test that pre-fit target encoding columns raise ValueError without add_advanced_features."""
+        np.random.seed(42)
+        n = 300
+        X = pd.DataFrame({
+            'f1': np.random.rand(n),
+            'f2_te': np.random.rand(n),  # target encoded column (leakage risk)
+            'TransactionDT': np.arange(n) * 86400,
+        })
+        y = pd.Series(np.random.binomial(1, 0.1, n))
+
+        # Should raise ValueError when _te columns present without add_advanced_features
+        with pytest.raises(ValueError, match="target-encoded columns.*_te suffix"):
+            rolling_time_cv(X, y, 'lightgbm', n_splits=3, train_window=80, test_window=30)
+
+    def test_rolling_time_cv_add_advanced_features_works_with_te_cols(self):
+        """Test that add_advanced_features=True allows _te columns (refits per-fold)."""
+        np.random.seed(42)
+        n = 300
+        X = pd.DataFrame({
+            'f1': np.random.rand(n),
+            'f2_te': np.random.rand(n),  # target encoded column
+            'TransactionDT': np.arange(n) * 86400,
+            'isFraud': np.random.binomial(1, 0.1, n),
+        })
+        y = X['isFraud'].copy()
+        X = X.drop(columns=['isFraud'])
+
+        # Should work with add_advanced_features=True (refits encoders per-fold)
+        results = rolling_time_cv(X, y, 'lightgbm', n_splits=2, train_window=80, test_window=30, add_advanced_features=True)
+
+        assert len(results) == 2
+        for r in results:
+            assert 'pr_auc' in r
 
 
 class TestSaveLoadModel:

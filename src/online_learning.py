@@ -311,9 +311,9 @@ class OnlineModelWrapper:
                 metric.reset()
 
     def save(self, path: Path) -> None:
-        """Save model state to disk."""
+        """Save model state to disk using joblib (safe, portable)."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        import pickle
+        import joblib
         state = {
             'model_type': self.model_type,
             'class_weight': self.class_weight,
@@ -326,15 +326,13 @@ class OnlineModelWrapper:
             'categorical_features': self.categorical_features,
             'mode': self.mode,
         }
-        with open(path, 'wb') as f:
-            pickle.dump(state, f)
+        joblib.dump(state, path)
 
     @classmethod
     def load(cls, path: Path) -> 'OnlineModelWrapper':
-        """Load model from disk."""
-        import pickle
-        with open(path, 'rb') as f:
-            state = pickle.load(f)
+        """Load model from disk using joblib."""
+        import joblib
+        state = joblib.load(path)
         wrapper = cls(
             model_type=state['model_type'],
             class_weight=state['class_weight'],

@@ -540,9 +540,9 @@ def stage_ensemble(
     df, time_col, target_col = load_dataset(dataset)
     train_df, val_df, test_df = split_data(df, time_col, train_ratio, val_ratio, test_ratio)
 
-    X_train, y_train = prepare_features_target(train_df, target_col=target_col, add_advanced_features=advanced_features)
-    X_val, y_val = prepare_features_target(val_df, target_col=target_col, add_advanced_features=advanced_features)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=advanced_features)
+    X_train, y_train, _ = prepare_features_target(train_df, target_col=target_col, add_advanced_features=advanced_features)
+    X_val, y_val, _ = prepare_features_target(val_df, target_col=target_col, add_advanced_features=advanced_features)
+    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col, add_advanced_features=advanced_features)
 
     class_weight_params = handle_class_imbalance(
         X_train, y_train, method=class_weight_method

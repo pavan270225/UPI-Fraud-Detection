@@ -422,6 +422,97 @@ def handle_class_imbalance(
         return {'scale_pos_weight': 1.0, 'class_weight': class_weight_dict}
 
 
+def apply_fe(df: pd.DataFrame, dataset_name: str = 'ieee-cis') -> pd.DataFrame:
+    """
+    Apply feature engineering to raw dataframe.
+
+    This is the public API used by dashboard and API for consistent feature engineering.
+    Matches the logic in _add_engineered_features used during training.
+
+    Args:
+        df: Raw input dataframe
+        dataset_name: 'ieee-cis' or 'paysim' to apply dataset-specific features
+
+    Returns:
+        DataFrame with engineered features added
+    """
+    df = df.copy()
+
+    # Time features
+    if 'TransactionDT' in df.columns:
+        # IEEE-CIS: TransactionDT is in seconds
+        df['hour'] = (df['TransactionDT'] // 3600) % 24
+        df['day'] = (df['TransactionDT'] // 86400).astype(int)
+        df['day_of_week'] = (df['day'] % 7).astype(int)
+        df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
+    elif 'step' in df.columns:
+        # PaySim: step is in hours
+        df['hour'] = df['step'] % 24
+        df['day'] = (df['step'] // 24).astype(int)
+        df['day_of_week'] = (df['day'] % 7).astype(int)
+        df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
+
+    # Amount features
+    amount_col = 'TransactionAmt' if 'TransactionAmt' in df.columns else 'amount'
+    if amount_col in df.columns:
+        df['amount_log'] = np.log1p(df[amount_col])
+        df['amount_round'] = (df[amount_col] % 1 == 0).astype('int')
+        # Amount percentile within hour (captures unusual amounts for time of day)
+        if 'hour' in df.columns:
+            df['amount_hour_rank'] = df.groupby('hour')[amount_col].rank(pct=True)
+        else:
+            df['amount_hour_rank'] = df[amount_col].rank(pct=True)
+
+    # Balance-based features (PaySim specific)
+    if 'oldbalanceOrg' in df.columns and 'newbalanceOrig' in df.columns:
+        df['orig_balance_diff'] = df['oldbalanceOrg'] - df['newbalanceOrig']
+        df['zero_balance_orig'] = (df['oldbalanceOrg'] == 0).astype('int')
+    if 'oldbalanceDest' in df.columns and 'newbalanceDest' in df.columns:
+        df['dest_balance_diff'] = df['newbalanceDest'] - df['oldbalanceDest']
+        df['zero_balance_dest'] = (df['oldbalanceDest'] == 0).astype('int')
+
+    # Card frequency feature (used by dashboard for ieee-cis)
+    if dataset_name == 'ieee-cis' and 'card1' in df.columns:
+        df['card1_freq'] = df.groupby('card1')['card1'].transform('count')
+
+    return df
+
+
+def prepare_xy(df: pd.DataFrame, target_col: str = 'isFraud') -> Tuple[pd.DataFrame, pd.Series]:
+    """
+    Prepare X, y from dataframe for model scoring.
+
+    Drops non-feature columns, encodes categoricals, fills missing values.
+    Used by dashboard and API for consistent preprocessing.
+
+    Args:
+        df: DataFrame with features (and optionally target)
+        target_col: Target column name
+
+    Returns:
+        (X, y) where X has encoded features, y is target or zeros for inference
+    """
+    X = df.copy()
+    y = X[target_col].astype('int8') if target_col in X.columns else pd.Series(0, index=X.index)
+
+    # Drop non-feature columns
+    drop_cols = ['TransactionID', 'TransactionDT', target_col]
+    X = X.drop(columns=[c for c in drop_cols if c in X.columns])
+
+    # Encode ALL non-numeric columns (parquet reloads M1-M9 etc. as object)
+    for col in X.select_dtypes(exclude=['number']).columns:
+        X[col] = X[col].astype('category').cat.codes
+
+    # Fill missing with sentinel
+    X = X.fillna(-999)
+
+    return X, y
+
+
+# Constant for missing value sentinel
+MISSING_VALUE = -999
+
+
 if __name__ == '__main__':
     import sys
     data_root = Path('/Users/pavanc/Downloads/UPI_Fraud_Detection_Project/data')
