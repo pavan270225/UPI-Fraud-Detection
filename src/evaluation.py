@@ -83,7 +83,7 @@ def compute_operational_metrics(
 def compute_retraining_metrics(
     retraining_history: pd.DataFrame,
     total_days: int,
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     """Compute retraining operational metrics."""
     if retraining_history.empty:
         return {
@@ -96,16 +96,17 @@ def compute_retraining_metrics(
     retrain_count = len(retraining_history)
     retrain_frequency = (retrain_count / total_days) * 30
     model_ages = retraining_history['model_age_days'].values
-    avg_age = model_ages.mean() if len(model_ages) > 0 else 0
-    max_age = model_ages.max() if len(model_ages) > 0 else 0
-    trigger_counts = retraining_history['trigger'].value_counts().to_dict()
+    avg_age = float(np.mean(model_ages)) if len(model_ages) > 0 else 0.0
+    max_age = float(np.max(model_ages)) if len(model_ages) > 0 else 0.0
+    trigger_counts: Dict[str, int] = retraining_history['trigger'].value_counts().to_dict()
+    trigger_breakdown: Dict[str, float] = {k: float(v) for k, v in trigger_counts.items()}
 
     return {
         'retrain_count': int(retrain_count),
         'retrain_frequency_per_month': float(retrain_frequency),
-        'avg_model_age_days': float(avg_age),
-        'max_model_age_days': float(max_age),
-        'trigger_breakdown': trigger_counts,
+        'avg_model_age_days': avg_age,
+        'max_model_age_days': max_age,
+        'trigger_breakdown': trigger_breakdown,
     }
 
 
@@ -210,7 +211,7 @@ def find_optimal_threshold(
 
     if metric == 'f1':
         f1_scores = 2 * (precision * recall) / (precision + recall + 1e-10)
-        best_idx = np.argmax(f1_scores[:-1])
+        best_idx = int(np.argmax(f1_scores[:-1]))
         best_threshold = thresholds[best_idx]
         best_metrics = {
             'threshold': float(best_threshold),
@@ -222,10 +223,11 @@ def find_optimal_threshold(
         min_recall = 0.5
         valid = recall[:-1] >= min_recall
         if np.any(valid):
-            best_idx = np.argmax(precision[:-1][valid])
-            best_idx = np.where(valid)[0][best_idx]
+            valid_indices = np.where(valid)[0]
+            best_idx = int(np.argmax(precision[:-1][valid]))
+            best_idx = int(valid_indices[best_idx])
         else:
-            best_idx = np.argmax(precision[:-1])
+            best_idx = int(np.argmax(precision[:-1]))
         best_threshold = thresholds[best_idx]
         best_metrics = {
             'threshold': float(best_threshold),

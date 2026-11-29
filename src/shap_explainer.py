@@ -47,13 +47,13 @@ class SHAPExplainer:
 
         self.X_background = X_background
         self.explainer = shap.TreeExplainer(model, X_background)
-        self.importance_history = []
+        self.importance_history: List[Dict[str, Any]] = []
 
     def explain_instance(
         self,
         X_instance: pd.DataFrame,
         max_display: int = 20,
-    ) -> Dict[str, Any]:
+    ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
         """Explain a single instance (or batch)."""
         if isinstance(X_instance, pd.Series):
             X_instance = X_instance.to_frame().T

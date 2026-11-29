@@ -24,7 +24,7 @@ def test_prepare_features_target_encodes_categories():
         "amount": [100.0, 200.0, 300.0, 400.0],
         "isFraud": [0, 1, 0, 1],
     })
-    X, y = prepare_features_target(df, target_col="isFraud")
+    X, y, _ = prepare_features_target(df, target_col="isFraud")
     # type column should be numeric codes, not strings/categories
     assert not is_categorical_dtype(X["type"])
     assert X["type"].dtype in (np.int64, np.int32, np.int8)
@@ -39,7 +39,7 @@ def test_prepare_features_target_drops_id_and_time():
         "amount": [100.0, 200.0],
         "isFraud": [0, 1],
     })
-    X, y = prepare_features_target(df, target_col="isFraud")
+    X, y, _ = prepare_features_target(df, target_col="isFraud")
     assert "TransactionID" not in X.columns
     assert "TransactionDT" not in X.columns
     assert "amount" in X.columns
@@ -64,7 +64,7 @@ def test_handle_class_imbalance_scale_pos_weight():
     params = handle_class_imbalance(None, y, method="class_weight")
     expected = (1 - 0.25) / 0.25  # = 3.0
     assert params["scale_pos_weight"] == pytest.approx(expected)
-    assert params["class_weight"] == "balanced"
+    assert params["class_weight"] == {0: 1.0, 1: expected}
 
 
 def test_load_ieee_cis_missing_file(tmp_path):
