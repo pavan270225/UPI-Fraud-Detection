@@ -54,7 +54,8 @@ def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dic
     Caches the loaded model in memory. Reloads if the model file has been modified.
     """
     dataset = str({"ieee-cis": "ieee"}.get(dataset, dataset))
-    model_name = str(model_name)
+    # Sanitize model_name to prevent path traversal
+    model_name = str(Path(model_name).name)
     key = f"{dataset}_{model_name}"
     model_path = MODELS_DIR / f"{key}.joblib"
     if not model_path.exists():

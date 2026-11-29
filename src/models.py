@@ -351,6 +351,9 @@ def rolling_time_cv(
             "Either pass pre-fit target_encoders or set add_advanced_features=True "
             "to fit encoders per-fold on training data only."
         )
+    # If add_advanced_features=True, drop any pre-existing _te columns to avoid leakage
+    if add_advanced_features and te_cols:
+        X = X.drop(columns=te_cols)
     if time_col == 'step':
         time_days = (X[time_col] // 24).astype(int)
     else:

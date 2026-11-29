@@ -331,11 +331,13 @@ class DriftMonitor:
         with self._lock:
             if not self.alerts_log:
                 return pd.DataFrame(columns=['type', 'column', 'metric', 'value', 'threshold', 'timestamp'])
-            return pd.DataFrame(self.alerts_log)
+            # Copy deque to list under lock, then release lock for DataFrame construction
+            alerts_copy = list(self.alerts_log)
+        return pd.DataFrame(alerts_copy)
 
     def save_alerts(self, path: Path) -> None:
         """Save alerts log to CSV (thread-safe)."""
-        df = self.get_alerts_log()
+        df = self.get_alerts_log()  # No lock held during I/O
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(path, index=False)
 

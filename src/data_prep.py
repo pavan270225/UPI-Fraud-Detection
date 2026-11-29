@@ -222,11 +222,11 @@ def prepare_features_target(
         drop_cols_final.append(target_col)
     X = X.drop(columns=drop_cols_final)
 
-    # Encode categorical columns to integer codes so sklearn models can consume them.
-    # Mirrors dashboard/app.py prepare_xy behavior.
-    for col in X.select_dtypes(include=['category', 'object']).columns:
+    # Encode categorical/object/string columns to integer codes so sklearn models can consume them.
+    # Mirrors prepare_xy behavior.
+    for col in X.select_dtypes(include=['category', 'object', 'string']).columns:
         X[col] = X[col].astype('category').cat.codes
-    X = X.fillna(-999)
+    X = X.fillna(MISSING_VALUE)
 
     # Always return 3-tuple for consistent type
     if not return_encoders:
@@ -499,12 +499,13 @@ def prepare_xy(df: pd.DataFrame, target_col: str = 'isFraud') -> Tuple[pd.DataFr
     drop_cols = ['TransactionID', 'TransactionDT', target_col]
     X = X.drop(columns=[c for c in drop_cols if c in X.columns])
 
-    # Encode ALL non-numeric columns (parquet reloads M1-M9 etc. as object)
-    for col in X.select_dtypes(exclude=['number']).columns:
+    # Encode categorical/object/string columns to integer codes so sklearn models can consume them.
+    # Matches prepare_features_target encoding strategy.
+    for col in X.select_dtypes(include=['category', 'object', 'string']).columns:
         X[col] = X[col].astype('category').cat.codes
 
     # Fill missing with sentinel
-    X = X.fillna(-999)
+    X = X.fillna(MISSING_VALUE)
 
     return X, y
 
