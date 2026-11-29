@@ -13,8 +13,8 @@ import pandas as pd
 from sklearn.ensemble import VotingClassifier
 from sklearn.base import clone
 
-from models import get_model, train_model, evaluate_model, save_model, load_model, train_all_baselines
-from data_prep import handle_class_imbalance
+from src.models import get_model, train_model, evaluate_model, save_model, load_model, train_all_baselines
+from src.data_prep import handle_class_imbalance
 
 
 class ModelEnsemble:

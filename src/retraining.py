@@ -329,7 +329,7 @@ class RetrainingOrchestrator:
             new_model = train_fn(None, X_train, y_train, X_val, y_val)
 
         # Evaluate
-        from models import evaluate_model
+        from src.models import evaluate_model
         val_metrics = evaluate_model(new_model, X_val, y_val)
 
         # Record event
@@ -345,7 +345,7 @@ class RetrainingOrchestrator:
         self.retraining_history.append(event)
 
         # Save versioned model to disk
-        from models import save_model as _save_model
+        from src.models import save_model as _save_model
 
         self.models_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -501,7 +501,7 @@ class RetrainingOrchestrator:
             ValueError: If the version ID is not found.
             FileNotFoundError: If the model file for the version is missing.
         """
-        from models import load_model as _load_model
+        from src.models import load_model as _load_model
 
         target = None
         for v in self.versions:
@@ -624,7 +624,7 @@ class RetrainingOrchestrator:
                 # Evaluate current model on test window
                 if self.current_model is not None:
                     X_test, y_test, _ = prepare_features_target(test_data)
-                    from models import evaluate_model
+                    from src.models import evaluate_model
                     metrics = evaluate_model(self.current_model, X_test, y_test)
 
                     results.append({

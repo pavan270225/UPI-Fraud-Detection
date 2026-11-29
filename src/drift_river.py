@@ -383,7 +383,7 @@ class StreamingDriftMonitor:
             return alerts
 
         try:
-            from drift_detection import population_stability_index, kolmogorov_smirnov_test
+            from src.drift_detection import population_stability_index, kolmogorov_smirnov_test
             import numpy as np
 
             # Score drift

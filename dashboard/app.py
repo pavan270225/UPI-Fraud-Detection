@@ -990,6 +990,69 @@ def render_metric_card(label: str, value: str, delta: str = None, delta_color: s
     """, unsafe_allow_html=True)
 
 
+def render_custom_explanation(explanation: Dict[str, Any]):
+    """Render SHAP explanation for a custom feature input."""
+    st.subheader("📊 Custom Transaction Explanation")
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        pred_val = explanation['prediction']
+        render_metric_card("Prediction", f"{pred_val:.4f}",
+                           "🔴 Fraud" if pred_val > 0.5 else "🟢 Legit",
+                           "error" if pred_val > 0.5 else "normal", "🎯")
+    with col2:
+        render_metric_card("Base Value", f"{explanation['base_value']:.4f}", "", "normal", "📊")
+    with col3:
+        top_contrib = explanation['feature_contributions'][0] if explanation['feature_contributions'] else ("N/A", 0)
+        render_metric_card("Top Driver", top_contrib[0], f"SHAP: {top_contrib[1]:.4f}", "normal", "🔝")
+    with col4:
+        total_shap = sum(c[1] for c in explanation['feature_contributions'])
+        render_metric_card("Total SHAP", f"{total_shap:.4f}", f"Pred = Base + SHAP", "normal", "🧮")
+
+    st.divider()
+
+    # Waterfall plot
+    col_left, col_right = st.columns([1, 1])
+    with col_left:
+        st.subheader("📈 SHAP Waterfall Plot")
+        contrib = explanation['feature_contributions']
+        feat_names = [c[0] for c in contrib]
+        feat_vals = [c[1] for c in contrib]
+
+        colors = ['#ef4444' if v > 0 else '#22c55e' for v in feat_vals]
+        fig = go.Figure(go.Waterfall(
+            name="SHAP",
+            orientation="h",
+            measure=["relative"] * len(feat_vals) + ["total"],
+            x=feat_vals + [sum(feat_vals)],
+            y=feat_names + ["Prediction"],
+            connector={"line": {"color": "rgba(148, 163, 184, 0.3)"}},
+            increasing={"marker": {"color": "#ef4444"}},
+            decreasing={"marker": {"color": "#22c55e"}},
+            totals={"marker": {"color": "#6366f1"}}
+        ))
+        fig.update_layout(
+            height=500,
+            title="SHAP Waterfall - Feature Contributions to Prediction",
+            plot_bgcolor='rgba(0,0,0,0)',
+            paper_bgcolor='rgba(0,0,0,0)',
+            font=dict(color='var(--text-primary)'),
+            xaxis=dict(gridcolor='rgba(148, 163, 184, 0.15)'),
+            yaxis=dict(gridcolor='rgba(148, 163, 184, 0.15)'),
+        )
+        st.plotly_chart(fig, use_container_width=True, key="custom_shap_waterfall")
+
+    with col_right:
+        st.subheader("📋 Feature Contributions Table")
+        contrib_df = pd.DataFrame(contrib, columns=['Feature', 'SHAP Value'])
+        contrib_df['Impact'] = contrib_df['SHAP Value'].apply(
+            lambda x: '🔴 Increases Fraud Risk' if x > 0 else '🟢 Decreases Fraud Risk'
+        )
+        contrib_df['Abs Value'] = contrib_df['SHAP Value'].abs()
+        contrib_df = contrib_df.sort_values('Abs Value', ascending=False).drop('Abs Value', axis=1)
+        st.dataframe(contrib_df, use_container_width=True, hide_index=True)
+
+
 # Inject keyboard shortcuts
 inject_keyboard_shortcuts()
 

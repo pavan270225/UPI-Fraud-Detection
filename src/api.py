@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from data_prep import prepare_features_target
-from models import load_model
+from src.models import load_model
 from screenshot_parser import parse_screenshot, ScreenshotParserError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

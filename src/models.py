@@ -362,7 +362,7 @@ def rolling_time_cv(
     results = []
 
     # Import here to avoid circular dependency
-    from data_prep import prepare_features_target, _add_advanced_features_ieee
+    from src.data_prep import prepare_features_target, _add_advanced_features_ieee
 
     for fold in range(n_splits):
         train_start = min_day + fold * step

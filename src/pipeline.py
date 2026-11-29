@@ -34,7 +34,7 @@ from data_prep import (  # noqa: E402
     prepare_features_target,
     time_ordered_split,
 )
-from models import (  # noqa: E402
+from src.models import (  # noqa: E402
     MODEL_CONFIGS,
     ModelTrainingError,
     evaluate_model,

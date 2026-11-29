@@ -302,9 +302,9 @@ class TestExecuteRetrain:
         X_val = pd.DataFrame({'f1': np.random.rand(20), 'f2': np.random.rand(20)})
         y_val = pd.Series(np.random.binomial(1, 0.1, 20))
 
-        with patch('models.evaluate_model') as mock_eval:
+        with patch('src.models.evaluate_model') as mock_eval:
             mock_eval.return_value = {'pr_auc': 0.85, 'precision_at_100': 0.12, 'roc_auc': 0.9}
-            with patch('models.save_model') as mock_save:
+            with patch('src.models.save_model') as mock_save:
                 model = orchestrator.execute_retrain(
                     train_fn, X_train, y_train, X_val, y_val,
                     current_day=20, trigger='drift_psi', model_name='lightgbm', train_window_days=30
