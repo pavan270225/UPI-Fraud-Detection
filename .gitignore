@@ -27,10 +27,10 @@ env/
 Thumbs.db
 
 # Data (large files)
-data/*.parquet
-data/*.csv
-data/*.pkl
-data/*.joblib
+data/**/*.parquet
+data/**/*.csv
+data/**/*.pkl
+data/**/*.joblib
 !data/.gitkeep
 
 # Models (large files)
