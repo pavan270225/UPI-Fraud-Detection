@@ -24,6 +24,12 @@ from sklearn.metrics import (
 )
 import xgboost as xgb
 import lightgbm as lgb
+try:
+    from catboost import CatBoostClassifier
+    CATBOOST_AVAILABLE = True
+except ImportError:
+    CATBOOST_AVAILABLE = False
+    CatBoostClassifier = None
 
 
 
@@ -33,7 +39,7 @@ class ModelTrainingError(Exception):
     pass
 
 
-MODEL_CONFIGS = {
+MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
     'logistic_regression': {
         'class': LogisticRegression,
         'params': {
@@ -83,6 +89,21 @@ MODEL_CONFIGS = {
         },
     },
 }
+if CATBOOST_AVAILABLE:
+    MODEL_CONFIGS['catboost'] = {
+        'class': CatBoostClassifier,
+        'params': {
+            'iterations': 300,
+            'depth': 6,
+            'learning_rate': 0.05,
+            'loss_function': 'Logloss',
+            'eval_metric': 'AUC',
+            'random_seed': 42,
+            'verbose': False,
+            'thread_count': -1,
+            'allow_writing_files': False,
+        },
+    }
 
 
 # Hyperparameter search grids for each model type.
@@ -114,33 +135,52 @@ MODEL_PARAM_GRIDS: Dict[str, Dict[str, list]] = {
         'subsample': [0.8, 0.9, 1.0],
         'colsample_bytree': [0.8, 0.9, 1.0],
     },
-}
+    }
+if CATBOOST_AVAILABLE:
+    MODEL_PARAM_GRIDS['catboost'] = {
+        'iterations': [100, 300, 500],
+        'depth': [4, 6, 8, 10],
+        'learning_rate': [0.01, 0.05, 0.1],
+        'l2_leaf_reg': [1, 3, 5, 10],
+        'border_count': [32, 64, 128, 254],
+    }
+# Remove None entries if CatBoost not available
+MODEL_PARAM_GRIDS = {k: v for k, v in MODEL_PARAM_GRIDS.items() if v is not None}
 
 
-def get_model(model_name: str, class_weight_params: Optional[Dict] = None) -> Any:
+def get_model(model_name: str, class_weight_params: Optional[Dict[str, Any]] = None) -> Any:
     """Factory function to get model instance with configured params."""
     if model_name not in MODEL_CONFIGS:
         raise ValueError(f"Unknown model: {model_name}. Choose from {list(MODEL_CONFIGS.keys())}")
     config = MODEL_CONFIGS[model_name]
-    params = config['params'].copy()
+    params: Dict[str, Any] = config['params'].copy()
+
+    # For LogisticRegression, we wrap in Pipeline, so param names need 'classifier__' prefix
+    is_logistic = config['class'] is LogisticRegression
+
     if class_weight_params:
-        # Only pass class_weight_params keys that the model class actually accepts.
-        # e.g. LogisticRegression accepts class_weight but not scale_pos_weight;
-        # XGBClassifier/LGBMClassifier accept scale_pos_weight via **kwargs.
-        init_sig = inspect.signature(config['class'].__init__)
-        valid_keys = set(init_sig.parameters.keys())
-        has_kwargs = any(
-            p.kind == p.VAR_KEYWORD for p in init_sig.parameters.values()
-        )
-        if has_kwargs:
-            params.update(class_weight_params)
+        if is_logistic:
+            # LogisticRegression only accepts 'class_weight', not 'scale_pos_weight'
+            # Apply directly to LogisticRegression constructor before Pipeline wrap
+            if 'class_weight' in class_weight_params:
+                params['class_weight'] = class_weight_params['class_weight']
         else:
-            filtered_params = {
-                k: v for k, v in class_weight_params.items() if k in valid_keys
-            }
-            params.update(filtered_params)
+            # Tree models (XGB, LGB, CatBoost, RF) accept scale_pos_weight via **kwargs
+            init_sig = inspect.signature(config['class'].__init__)
+            valid_keys = set(init_sig.parameters.keys())
+            has_kwargs = any(
+                p.kind == p.VAR_KEYWORD for p in init_sig.parameters.values()
+            )
+            if has_kwargs:
+                params.update(class_weight_params)
+            else:
+                filtered_params = {
+                    k: v for k, v in class_weight_params.items() if k in valid_keys
+                }
+                params.update(filtered_params)
+
     model = config['class'](**params)
-    if isinstance(model, LogisticRegression):
+    if is_logistic:
         # lbfgs needs scaled features to converge (raw amounts, -999 fills)
         model = Pipeline([('scaler', StandardScaler()), ('classifier', model)])
     return model
@@ -157,15 +197,17 @@ def train_model(
     """Train model with optional validation for early stopping."""
     model_name = type(model).__name__
     try:
-        if model_name in ['XGBClassifier', 'LGBMClassifier'] and X_val is not None:
+        if model_name in ['XGBClassifier', 'LGBMClassifier', 'CatBoostClassifier'] and X_val is not None:
             eval_set = [(X_val, y_val)]
             if model_name == 'XGBClassifier':
                 # XGBoost 3.x: early_stopping_rounds/callbacks removed from sklearn fit()
                 model.fit(X_train, y_train, eval_set=eval_set, verbose=False)
-            else:
+            elif model_name == 'LGBMClassifier':
                 model.fit(X_train, y_train, eval_X=X_val, eval_y=y_val,
                           eval_metric='auc',
                           callbacks=[lgb.early_stopping(early_stopping_rounds), lgb.log_evaluation(0)])
+            elif model_name == 'CatBoostClassifier':
+                model.fit(X_train, y_train, eval_set=eval_set, early_stopping_rounds=early_stopping_rounds, verbose=False)
         else:
             model.fit(X_train, y_train)
         return model
@@ -256,11 +298,11 @@ def evaluate_model(
     X: pd.DataFrame,
     y: pd.Series,
     k_values: List[int] = [50, 100, 200, 500],
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     """Evaluate model with multiple metrics."""
     y_pred_proba = model.predict_proba(X)[:, 1]
     y_pred = (y_pred_proba >= 0.5).astype(int)
-    metrics = {
+    metrics: Dict[str, Any] = {
         'pr_auc': average_precision_score(y, y_pred_proba),
         'roc_auc': roc_auc_score(y, y_pred_proba),
         'precision': precision_score(y, y_pred, zero_division=0),
@@ -284,10 +326,32 @@ def rolling_time_cv(
     test_window: int = 7,
     time_col: str = 'TransactionDT',
     class_weight_params: Optional[Dict] = None,
+    target_encoders: Optional[Dict] = None,
+    add_advanced_features: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Rolling time-window cross-validation."""
+    """Rolling time-window cross-validation.
+
+    Warning: If X contains target-encoded features (columns ending in '_te') fitted
+    on the full dataset before CV, this leaks information across folds. To avoid
+    leakage, either:
+    1. Pass raw features (before target encoding) and set add_advanced_features=True
+       with target_encoders=None (encoders will be fit per-fold on train data only), or
+    2. Pass pre-fit target_encoders dict and set add_advanced_features=False.
+    """
     if time_col not in X.columns:
         raise ValueError(f"Time column '{time_col}' not in features")
+
+    # Detect potential leakage from pre-fit target encoding
+    te_cols = [c for c in X.columns if c.endswith('_te')]
+    if te_cols and target_encoders is None and not add_advanced_features:
+        import warnings
+        warnings.warn(
+            f"Detected {len(te_cols)} target-encoded columns (_te suffix). "
+            "These may have been fit on full data causing leakage. "
+            "Pass target_encoders or set add_advanced_features=True to refit per-fold.",
+            UserWarning,
+            stacklevel=2,
+        )
     if time_col == 'step':
         time_days = (X[time_col] // 24).astype(int)
     else:
@@ -296,6 +360,10 @@ def rolling_time_cv(
     total_days = max_day - min_day
     step = (total_days - train_window - test_window) // (n_splits - 1) if n_splits > 1 else 0
     results = []
+
+    # Import here to avoid circular dependency
+    from data_prep import prepare_features_target, _add_advanced_features_ieee
+
     for fold in range(n_splits):
         train_start = min_day + fold * step
         train_end = train_start + train_window
@@ -305,8 +373,44 @@ def rolling_time_cv(
         test_mask = (time_days >= test_start) & (time_days < test_end)
         if train_mask.sum() == 0 or test_mask.sum() == 0:
             continue
-        X_train, y_train = X[train_mask].drop(columns=[time_col]), y[train_mask]
-        X_test, y_test = X[test_mask].drop(columns=[time_col]), y[test_mask]
+
+        # Get raw train/test data (with time_col for feature engineering)
+        train_df = X[train_mask].copy()
+        test_df = X[test_mask].copy()
+
+        # Prepare features per-fold to avoid leakage
+        if add_advanced_features:
+            # Fit target encoders on train fold only
+            X_train, y_train, fold_encoders = prepare_features_target(
+                train_df, target_col=None, add_features=True,
+                add_advanced_features=True, target_encoders=None,
+                fit_encoders=True, return_encoders=True,
+            )
+            # Transform test using train fold's encoders
+            X_test, _, _ = prepare_features_target(
+                test_df, target_col=None, add_features=True,
+                add_advanced_features=True, target_encoders=fold_encoders,
+                fit_encoders=False, return_encoders=True,
+            )
+        elif target_encoders is not None:
+            # Use provided pre-fit encoders
+            X_train, y_train, _ = prepare_features_target(
+                train_df, target_col=None, add_features=True,
+                add_advanced_features=True, target_encoders=target_encoders,
+                fit_encoders=False, return_encoders=True,
+            )
+            X_test, _, _ = prepare_features_target(
+                test_df, target_col=None, add_features=True,
+                add_advanced_features=True, target_encoders=target_encoders,
+                fit_encoders=False, return_encoders=True,
+            )
+        else:
+            # No advanced features - just basic prep, drop time_col
+            X_train = train_df.drop(columns=[time_col])
+            X_test = test_df.drop(columns=[time_col])
+            y_train = y[train_mask]
+            y_test = y[test_mask]
+
         model = get_model(model_name, class_weight_params)
         model = train_model(model, X_train, y_train)
         metrics = evaluate_model(model, X_test, y_test)
@@ -319,17 +423,37 @@ def rolling_time_cv(
 
 
 def save_model(model, path: Path, metadata: Optional[Dict] = None) -> None:
-    """Save model and metadata."""
+    """Save model and metadata with integrity checksum."""
+    import hashlib
     path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, path)
+
+    # Compute checksum of model file
+    with open(path, 'rb') as f:
+        model_hash = hashlib.sha256(f.read()).hexdigest()
+
     if metadata:
+        metadata['model_checksum'] = model_hash
         meta_path = path.with_suffix('.json')
         with open(meta_path, 'w') as f:
             json.dump(metadata, f, indent=2, default=str)
 
 
-def load_model(path: Path) -> Tuple[Any, Optional[Dict]]:
-    """Load model and metadata."""
+def load_model(path: Path, verify_checksum: bool = True) -> Tuple[Any, Optional[Dict]]:
+    """Load model and metadata with optional checksum verification."""
+    import hashlib
+    if verify_checksum:
+        meta_path = path.with_suffix('.json')
+        if meta_path.exists():
+            with open(meta_path) as f:
+                metadata = json.load(f)
+            expected_hash = metadata.get('model_checksum')
+            if expected_hash:
+                with open(path, 'rb') as f:
+                    actual_hash = hashlib.sha256(f.read()).hexdigest()
+                if actual_hash != expected_hash:
+                    raise ValueError(f"Model checksum mismatch: expected {expected_hash[:16]}..., got {actual_hash[:16]}...")
+
     model = joblib.load(path)
     meta_path = path.with_suffix('.json')
     metadata = None
@@ -356,8 +480,10 @@ def train_all_baselines(
         val_metrics = evaluate_model(model, X_val, y_val)
         results[model_name] = {'model': model, 'val_metrics': val_metrics}
         print(f"  Val PR-AUC: {val_metrics['pr_auc']:.4f}")
-        print(f"  Val P@100: {val_metrics.get('precision_at_100', 'N/A'):.4f}")
-        print(f"  Val R@100: {val_metrics.get('recall_at_100', 'N/A'):.4f}")
+        p100 = val_metrics.get('precision_at_100')
+        r100 = val_metrics.get('recall_at_100')
+        print(f"  Val P@100: {p100:.4f}" if isinstance(p100, float) else f"  Val P@100: {p100}")
+        print(f"  Val R@100: {r100:.4f}" if isinstance(r100, float) else f"  Val R@100: {r100}")
     return results
 
 

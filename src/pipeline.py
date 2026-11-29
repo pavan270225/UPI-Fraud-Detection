@@ -39,6 +39,7 @@ from models import (  # noqa: E402
     ModelTrainingError,
     evaluate_model,
     get_model,
+    load_model,
     save_model,
     train_model,
     train_all_baselines,
@@ -281,9 +282,9 @@ def stage_evaluate(
 
     df, time_col, target_col = load_dataset(dataset)
     _, _, test_df = split_data(df, time_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
+    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
 
-    model = joblib.load(model_path)
+    model, _ = load_model(model_path, verify_checksum=True)
 
     test_metrics = evaluate_model(model, X_test, y_test)
     best_threshold, threshold_metrics = find_optimal_threshold(
@@ -396,10 +397,10 @@ def stage_shap(
     _, _, test_df = split_data(df, time_col)
     train_df, _, _ = split_data(df, time_col, train_ratio=0.8, val_ratio=0.0, test_ratio=0.2)
 
-    X_train, _ = prepare_features_target(train_df, target_col=target_col, add_advanced_features=use_advanced)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
+    X_train, _, _ = prepare_features_target(train_df, target_col=target_col, add_advanced_features=use_advanced)
+    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
 
-    model = joblib.load(model_path)
+    model, _ = load_model(model_path, verify_checksum=True)
 
     explainer = SHAPExplainer(
         model,
@@ -456,9 +457,9 @@ def stage_retrain(
     df, time_col, target_col = load_dataset(dataset)
     train_df, val_df, test_df = split_data(df, time_col, train_ratio, val_ratio, test_ratio)
 
-    X_train, y_train = prepare_features_target(train_df, target_col=target_col)
-    X_val, y_val = prepare_features_target(val_df, target_col=target_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
+    X_train, y_train, _ = prepare_features_target(train_df, target_col=target_col)
+    X_val, y_val, _ = prepare_features_target(val_df, target_col=target_col)
+    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col)
 
     class_weight_params = handle_class_imbalance(X_train, y_train, method="class_weight")
 
@@ -483,8 +484,11 @@ def stage_retrain(
     if force or drift_detected:
         trigger = "force" if force else "drift_detected"
         log(f"  Retraining triggered by: {trigger}")
-        model = train_model(model, X_train, y_train, X_val, y_val)
-        val_metrics = evaluate_model(model, X_val, y_val)
+        # Retrain on expanded data (train + val) to incorporate more data
+        X_train_expanded = pd.concat([X_train, X_val], ignore_index=True)
+        y_train_expanded = pd.concat([y_train, y_val], ignore_index=True)
+        model = train_model(model, X_train_expanded, y_train_expanded, X_test, y_test)
+        val_metrics = evaluate_model(model, X_train_expanded, y_train_expanded)
         test_metrics = evaluate_model(model, X_test, y_test)
         retrained = True
     else:
@@ -680,9 +684,9 @@ def stage_online_learning(
     df, time_col, target_col = load_dataset(dataset)
     train_df, val_df, test_df = split_data(df, time_col, train_ratio, val_ratio, test_ratio)
 
-    X_train, y_train = prepare_features_target(train_df, target_col=target_col)
-    X_val, y_val = prepare_features_target(val_df, target_col=target_col)
-    X_test, y_test = prepare_features_target(test_df, target_col=target_col)
+    X_train, y_train, _ = prepare_features_target(train_df, target_col=target_col)
+    X_val, y_val, _ = prepare_features_target(val_df, target_col=target_col)
+    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col)
 
     class_weight_params = handle_class_imbalance(
         X_train, y_train, method=class_weight_method

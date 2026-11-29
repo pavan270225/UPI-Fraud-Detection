@@ -8,6 +8,7 @@ for label-free drift monitoring on features and model scores.
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 import json
+import threading
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -110,7 +111,7 @@ def kolmogorov_smirnov_test(
     if len(reference) == 0 or len(current) == 0:
         return np.nan, np.nan, {'error': 'Empty arrays'}
 
-    ks_stat, p_value = stats.ks_2samp(reference, current, alternative='two-sided', mode='auto')
+    ks_stat, p_value = stats.ks_2samp(reference, current, alternative='two-sided')
 
     details = {
         'ks_statistic': ks_stat,
@@ -132,7 +133,7 @@ def psi_on_dataframe(
     columns: Optional[List[str]] = None,
     bins: int = 10,
     bin_method: str = 'quantile',
-) -> Dict[str, Dict]:
+) -> Dict[str, Dict[str, Any]]:
     """
     Calculate PSI for multiple columns.
 
@@ -149,7 +150,7 @@ def psi_on_dataframe(
     if columns is None:
         columns = reference_df.select_dtypes(include=[np.number]).columns.tolist()
 
-    results = {}
+    results: Dict[str, Dict[str, Any]] = {}
     for col in columns:
         if col not in reference_df.columns or col not in current_df.columns:
             results[col] = {'error': 'Column not in both dataframes'}
@@ -181,6 +182,9 @@ class DriftMonitor:
         monitor = DriftMonitor(psi_threshold=0.2, ks_threshold=0.05)
         monitor.fit(reference_data, feature_cols, score_col='risk_score')
         alerts = monitor.check(current_data)
+
+    Thread Safety: Uses a reentrant lock for alerts_log. Safe for concurrent
+    check() calls from multiple threads (e.g., dashboard + background job).
     """
 
     def __init__(
@@ -196,10 +200,11 @@ class DriftMonitor:
         self.bin_method = bin_method
 
         self.reference_data = None
-        self.feature_cols = None
-        self.score_col = None
+        self.feature_cols: Optional[List[str]] = None
+        self.score_col: Optional[str] = None
         self.fitted = False
-        self.alerts_log = []
+        self.alerts_log: List[Dict[str, Any]] = []
+        self._lock = threading.RLock()
 
     def fit(
         self,
@@ -242,7 +247,7 @@ class DriftMonitor:
         if timestamp is None:
             timestamp = pd.Timestamp.now().isoformat()
 
-        results = {
+        results: Dict[str, Any] = {
             'timestamp': timestamp,
             'features': {},
             'score': {},
@@ -250,6 +255,8 @@ class DriftMonitor:
         }
 
         # Check feature drift (PSI)
+        assert self.reference_data is not None
+        assert self.feature_cols is not None
         feature_results = psi_on_dataframe(
             self.reference_data[self.feature_cols],
             current_data[self.feature_cols],
@@ -281,46 +288,49 @@ class DriftMonitor:
                 })
 
         # Check score drift (PSI + KS)
-        if self.score_col and self.score_col in current_data.columns and self.score_col in self.reference_data.columns:
-            ref_scores = self.reference_data[self.score_col].values
-            cur_scores = current_data[self.score_col].values
+        if self.score_col and self.reference_data is not None:
+            if self.score_col in current_data.columns and self.score_col in self.reference_data.columns:
+                ref_scores = self.reference_data[self.score_col].values
+                cur_scores = current_data[self.score_col].values
 
-            psi_val, psi_details = population_stability_index(ref_scores, cur_scores, bins=self.bins, bin_method=self.bin_method)
-            ks_stat, ks_p, ks_details = kolmogorov_smirnov_test(ref_scores, cur_scores)
+                psi_val, psi_details = population_stability_index(ref_scores, cur_scores, bins=self.bins, bin_method=self.bin_method)
+                ks_stat, ks_p, ks_details = kolmogorov_smirnov_test(ref_scores, cur_scores)
 
-            score_alert = (psi_val > self.psi_threshold) or (ks_stat > self.ks_threshold)
+                score_alert = (psi_val > self.psi_threshold) or (ks_stat > self.ks_threshold)
 
-            results['score'] = {
-                'psi': {'value': psi_val, 'threshold': self.psi_threshold, 'alert': psi_val > self.psi_threshold},
-                'ks': {'value': ks_stat, 'p_value': ks_p, 'threshold': self.ks_threshold, 'alert': ks_stat > self.ks_threshold},
-                'alert': score_alert,
-            }
+                results['score'] = {
+                    'psi': {'value': psi_val, 'threshold': self.psi_threshold, 'alert': psi_val > self.psi_threshold},
+                    'ks': {'value': ks_stat, 'p_value': ks_p, 'threshold': self.ks_threshold, 'alert': ks_stat > self.ks_threshold},
+                    'alert': score_alert,
+                }
 
-            if score_alert:
-                alert_type = 'score_drift_psi' if psi_val > self.psi_threshold else 'score_drift_ks'
-                results['alerts'].append({
-                    'type': alert_type,
-                    'column': self.score_col,
-                    'metric': 'PSI' if psi_val > self.psi_threshold else 'KS',
-                    'value': psi_val if psi_val > self.psi_threshold else ks_stat,
-                    'threshold': self.psi_threshold if psi_val > self.psi_threshold else self.ks_threshold,
+                if score_alert:
+                    alert_type = 'score_drift_psi' if psi_val > self.psi_threshold else 'score_drift_ks'
+                    results['alerts'].append({
+                        'type': alert_type,
+                        'column': self.score_col,
+                        'metric': 'PSI' if psi_val > self.psi_threshold else 'KS',
+                        'value': psi_val if psi_val > self.psi_threshold else ks_stat,
+                        'threshold': self.psi_threshold if psi_val > self.psi_threshold else self.ks_threshold,
                     'timestamp': timestamp,
                 })
 
-        # Log alerts
-        for alert in results['alerts']:
-            self.alerts_log.append(alert)
+        # Log alerts (thread-safe)
+        with self._lock:
+            for alert in results['alerts']:
+                self.alerts_log.append(alert)
 
         return results
 
     def get_alerts_log(self) -> pd.DataFrame:
-        """Get alerts log as DataFrame."""
-        if not self.alerts_log:
-            return pd.DataFrame(columns=['type', 'column', 'metric', 'value', 'threshold', 'timestamp'])
-        return pd.DataFrame(self.alerts_log)
+        """Get alerts log as DataFrame (thread-safe)."""
+        with self._lock:
+            if not self.alerts_log:
+                return pd.DataFrame(columns=['type', 'column', 'metric', 'value', 'threshold', 'timestamp'])
+            return pd.DataFrame(self.alerts_log)
 
     def save_alerts(self, path: Path) -> None:
-        """Save alerts log to CSV."""
+        """Save alerts log to CSV (thread-safe)."""
         df = self.get_alerts_log()
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(path, index=False)
@@ -397,6 +407,29 @@ def detect_drift_rolling(
         results.append(drift_result)
 
     return pd.DataFrame(results)
+
+
+def alert_key(alert: Dict) -> str:
+    """Generate a stable key for a drift alert from its fields.
+
+    Two alerts that share type/column/metric and agree on value to 4
+    decimal places map to the same key (callers that need unique widget
+    keys per row must combine this with a row index).
+
+    Args:
+        alert: Alert dict with optional 'type', 'column', 'metric', 'value'.
+
+    Returns:
+        String of the form "type|column|metric|value".
+    """
+    alert_type = str(alert.get('type', ''))
+    column = str(alert.get('column', ''))
+    metric = str(alert.get('metric', ''))
+    try:
+        value = float(alert.get('value', 0))
+    except (TypeError, ValueError):
+        value = 0.0
+    return f"{alert_type}|{column}|{metric}|{value:.4f}"
 
 
 def summarize_drift_alerts(drift_results: list) -> Dict:

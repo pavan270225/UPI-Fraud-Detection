@@ -20,7 +20,7 @@ class DataQualityError(Exception):
 
 
 # Column dtype specifications for memory efficiency and consistency
-IEEE_CIS_DTYPES: Dict[str, Union[str, np.dtype, type]] = {
+IEEE_CIS_DTYPES: Dict[str, Any] = {  # type: ignore[assignment]
     'TransactionID': 'int64',
     'isFraud': 'int8',
     'TransactionDT': 'int64',
@@ -40,7 +40,7 @@ IEEE_CIS_DTYPES: Dict[str, Union[str, np.dtype, type]] = {
     'R_emaildomain': 'category',
 }
 
-PAYSIM_DTYPES: Dict[str, Union[str, np.dtype, type]] = {
+PAYSIM_DTYPES: Dict[str, Any] = {  # type: ignore[assignment]
     'step': 'int32',
     'type': 'category',
     'amount': 'float32',
@@ -73,7 +73,7 @@ def load_ieee_cis(data_dir: Path, use_parquet: bool = True, merge_identity: bool
     if use_parquet and parquet_path.exists():
         df = pd.read_parquet(parquet_path)
     elif csv_path.exists():
-        df = pd.read_csv(csv_path, dtype=IEEE_CIS_DTYPES, low_memory=False)
+        df = pd.read_csv(csv_path, dtype=IEEE_CIS_DTYPES, low_memory=False)  # type: ignore[arg-type]
         df.to_parquet(parquet_path, index=False)
     else:
         raise FileNotFoundError(
@@ -110,7 +110,7 @@ def load_paysim(data_dir: Path, use_parquet: bool = True) -> pd.DataFrame:
     if use_parquet and parquet_path.exists():
         df = pd.read_parquet(parquet_path)
     elif csv_path.exists():
-        df = pd.read_csv(csv_path, dtype=PAYSIM_DTYPES, low_memory=False)
+        df = pd.read_csv(csv_path, dtype=PAYSIM_DTYPES, low_memory=False)  # type: ignore[arg-type]
         df.to_parquet(parquet_path, index=False)
     else:
         raise FileNotFoundError(
@@ -177,7 +177,7 @@ def prepare_features_target(
     target_encoders: Optional[Dict] = None,
     fit_encoders: bool = True,
     return_encoders: bool = False,
-) -> Tuple[pd.DataFrame, Optional[pd.Series]] | Tuple[pd.DataFrame, Optional[pd.Series], Optional[Dict]]:
+) -> Tuple[pd.DataFrame, Optional[pd.Series], Optional[Dict]]:
     """Separate features and target, drop non-feature columns, and optionally add engineered features.
 
     Args:
@@ -189,15 +189,15 @@ def prepare_features_target(
         add_advanced_features: Add advanced features (target encoding, V-column features, etc.)
         target_encoders: Pre-fitted target encoders for transform
         fit_encoders: Whether to fit new target encoders
-        return_encoders: If True, return (X, y, encoders); if False (default), return (X, y)
+        return_encoders: If True, return encoders (always returns 3-tuple)
 
     Returns:
-        (X, y) or (X, y, target_encoders) depending on return_encoders
+        (X, y, encoders) where encoders may be None if not requested/fitted
     """
     X = df.copy()
 
     if target_col in X.columns:
-        y = X[target_col].astype('int8')
+        y: Optional[pd.Series] = X[target_col].astype('int8')
     elif require_target:
         raise ValueError(f"Target column '{target_col}' not found in dataframe")
     else:
@@ -209,7 +209,7 @@ def prepare_features_target(
 
     # Add advanced engineered features if requested
     if add_advanced_features:
-        X, encoders = _add_advanced_features(X, y, target_encoders, fit_encoders)
+        X, encoders = _add_advanced_features(X, y, target_encoders, fit_encoders)  # type: ignore[arg-type]
     else:
         encoders = target_encoders
 
@@ -227,9 +227,11 @@ def prepare_features_target(
     for col in X.select_dtypes(include=['category', 'object']).columns:
         X[col] = X[col].astype('category').cat.codes
     X = X.fillna(-999)
-    if return_encoders:
-        return X, y, encoders  # type: ignore[return-value]
-    return X, y
+
+    # Always return 3-tuple for consistent type
+    if not return_encoders:
+        encoders = None
+    return X, y, encoders
 
 
 def _add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -258,7 +260,7 @@ def _add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     amount_col = 'TransactionAmt' if 'TransactionAmt' in df.columns else 'amount'
     if amount_col in df.columns:
         df['amount_log'] = np.log1p(df[amount_col])
-        df['amount_round'] = (df[amount_col] % 1 == 0).astype(int)
+        df['amount_round'] = (df[amount_col] % 1 == 0).astype('int')
         # Amount percentile within hour (captures unusual amounts for time of day)
         if 'hour' in df.columns:
             df['amount_hour_rank'] = df.groupby('hour')[amount_col].rank(pct=True)
@@ -268,10 +270,10 @@ def _add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     # Balance-based features (PaySim specific)
     if 'oldbalanceOrg' in df.columns and 'newbalanceOrig' in df.columns:
         df['orig_balance_diff'] = df['oldbalanceOrg'] - df['newbalanceOrig']
-        df['zero_balance_orig'] = (df['oldbalanceOrg'] == 0).astype(int)
+        df['zero_balance_orig'] = (df['oldbalanceOrg'] == 0).astype('int')
     if 'oldbalanceDest' in df.columns and 'newbalanceDest' in df.columns:
         df['dest_balance_diff'] = df['newbalanceDest'] - df['oldbalanceDest']
-        df['zero_balance_dest'] = (df['oldbalanceDest'] == 0).astype(int)
+        df['zero_balance_dest'] = (df['oldbalanceDest'] == 0).astype('int')
 
     return df
 

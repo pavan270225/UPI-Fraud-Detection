@@ -12,11 +12,28 @@ train:
   test_ratio: 0.15
   save: true
   class_weight_method: class_weight
+  create_ensemble: false
+  top_k: 3
 
 drift:
   ref_days: 7
   cur_days: 7
   score_col: null
+
+# River-based streaming concept drift detection
+river_drift:
+  detectors: ['adwin', 'ddm', 'eddm', 'hddm_a', 'hddm_w', 'kswin']
+  ref_size: 1000
+  psi_threshold: 0.2
+  ks_threshold: 0.05
+  score_threshold: 0.5
+
+# Online/Incremental learning
+online_learning:
+  model_type: 'adaptive_random_forest'
+  buffer_size: 1000
+  eval_interval: 500
+  mode: 'online'  # 'online' or 'batch'
 
 retrain:
   model: lightgbm
@@ -38,3 +55,5 @@ shap:
 run_all:
   model: lightgbm
   force_retrain: false
+  create_ensemble: false
+  top_k: 3

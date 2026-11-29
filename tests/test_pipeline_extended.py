@@ -239,7 +239,7 @@ class TestStageEvaluate:
             pd.DataFrame({'TransactionDT': range(15)}),
             pd.DataFrame({'TransactionDT': range(15), 'isFraud': [0]*14 + [1]}),
         )
-        mock_prep.return_value = (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]))
+        mock_prep.return_value = (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None)
         mock_model = MagicMock()
         mock_model.predict_proba.return_value = np.column_stack([np.random.rand(15), np.random.rand(15)])
         mock_load.return_value = mock_model
@@ -301,10 +301,10 @@ class TestStageShap:
             pd.DataFrame(),
             pd.DataFrame({'TransactionDT': range(20), 'isFraud': [0]*19 + [1]}),
         )
-        # stage_shap calls prepare_features_target without return_encoders=True, so returns 2 values
+        # stage_shap calls prepare_features_target without return_encoders=True, so returns 3 values (X, y, None)
         mock_prep.side_effect = [
-            (pd.DataFrame({'f1': np.random.rand(80), 'f2': np.random.rand(80)}), pd.Series([0]*76 + [1]*4)),
-            (pd.DataFrame({'f1': np.random.rand(20), 'f2': np.random.rand(20)}), pd.Series([0]*19 + [1])),
+            (pd.DataFrame({'f1': np.random.rand(80), 'f2': np.random.rand(80)}), pd.Series([0]*76 + [1]*4), None),
+            (pd.DataFrame({'f1': np.random.rand(20), 'f2': np.random.rand(20)}), pd.Series([0]*19 + [1]), None),
         ]
         mock_model = MagicMock()
         mock_model.predict_proba.return_value = np.column_stack([np.random.rand(20), np.random.rand(20)])
@@ -370,11 +370,11 @@ class TestStageRetrain:
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
         )
-        # stage_retrain calls prepare_features_target without return_encoders=True, returns 2 values
+        # stage_retrain calls prepare_features_target without return_encoders=True, returns 3 values (X, y, None)
         mock_prep.side_effect = [
-            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5)),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
+            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
         ]
         mock_handle.return_value = {'scale_pos_weight': 10}
         mock_model = MagicMock()
@@ -420,11 +420,11 @@ class TestStageRetrain:
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
         )
-        # stage_retrain calls prepare_features_target without return_encoders=True, returns 2 values
+        # stage_retrain calls prepare_features_target without return_encoders=True, returns 3 values (X, y, None)
         mock_prep.side_effect = [
-            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5)),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
+            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
         ]
         mock_handle.return_value = {'scale_pos_weight': 10}
         mock_model = MagicMock()
@@ -472,11 +472,11 @@ class TestStageRetrain:
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
             pd.DataFrame({'TransactionDT': np.arange(15)*86400, 'isFraud': [0]*14 + [1], 'f1': np.random.rand(15)}),
         )
-        # stage_retrain calls prepare_features_target without return_encoders=True, returns 2 values
+        # stage_retrain calls prepare_features_target without return_encoders=True, returns 3 values (X, y, None)
         mock_prep.side_effect = [
-            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5)),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
-            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1])),
+            (pd.DataFrame({'f1': np.random.rand(70)}), pd.Series([0]*65 + [1]*5), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
+            (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None),
         ]
         mock_handle.return_value = {'scale_pos_weight': 10}
         mock_model = MagicMock()

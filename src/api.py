@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from data_prep import prepare_features_target
+from models import load_model
 from screenshot_parser import parse_screenshot, ScreenshotParserError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -59,12 +60,7 @@ def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dic
         model_path = MODELS_DIR / f"{key}.joblib"
         if not model_path.exists():
             raise FileNotFoundError(f"Model not found: {model_path}")
-        model = joblib.load(model_path)
-        metadata = None
-        meta_path = model_path.with_suffix(".json")
-        if meta_path.exists():
-            with open(meta_path) as f:
-                metadata = json.load(f)
+        model, metadata = load_model(model_path, verify_checksum=True)
         _model_cache[key] = (model, metadata)
     return _model_cache[key]
 
@@ -130,7 +126,7 @@ async def predict(request: Request) -> JSONResponse:
             )
 
         # Prepare features without target column (API scoring mode)
-        X, _ = prepare_features_target(df, require_target=False)
+        X, _, _ = prepare_features_target(df, require_target=False)
 
         # Reindex to match model's expected features, filling missing with -999
         expected_features = None
@@ -268,7 +264,7 @@ async def predict_screenshot(request: Request) -> JSONResponse:
 
         try:
             # Prepare features
-            X, _ = prepare_features_target(feature_df, require_target=False)
+            X, _, _ = prepare_features_target(feature_df, require_target=False)
 
             # Reindex to match model's expected features
             expected_features = None

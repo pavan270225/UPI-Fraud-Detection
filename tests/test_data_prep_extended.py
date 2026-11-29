@@ -251,7 +251,7 @@ class TestPrepareFeaturesTarget:
             'feature1': [1.0, 2.0, 3.0],
             'feature2': ['A', 'B', 'A'],
         })
-        X, y = prepare_features_target(df, target_col='isFraud', add_features=False)
+        X, y, _ = prepare_features_target(df, target_col='isFraud', add_features=False)
 
         assert 'TransactionID' not in X.columns
         assert 'TransactionDT' not in X.columns
@@ -265,7 +265,7 @@ class TestPrepareFeaturesTarget:
             'isFraud': [0, 1, 0],
             'cat_col': ['A', 'B', 'A'],
         })
-        X, y = prepare_features_target(df)
+        X, y, _ = prepare_features_target(df)
 
         assert X['cat_col'].dtype in ['int8', 'int32', 'int64']
         assert set(X['cat_col'].unique()) == {0, 1}
@@ -276,7 +276,7 @@ class TestPrepareFeaturesTarget:
             'isFraud': [0, 1, 0],
             'num_col': [1.0, np.nan, 3.0],
         })
-        X, y = prepare_features_target(df)
+        X, y, _ = prepare_features_target(df)
 
         assert not X['num_col'].isna().any()
         assert (X['num_col'] == -999).any()
@@ -286,7 +286,7 @@ class TestPrepareFeaturesTarget:
             'TransactionID': [1, 2, 3],
             'feature1': [1.0, 2.0, 3.0],
         })
-        X, y = prepare_features_target(df, require_target=False)
+        X, y, _ = prepare_features_target(df, require_target=False)
 
         assert y is None
         assert 'feature1' in X.columns
@@ -306,7 +306,7 @@ class TestPrepareFeaturesTarget:
             'extra_col': [1, 2, 3],
             'feature1': [1.0, 2.0, 3.0],
         })
-        X, y = prepare_features_target(df, drop_cols=['extra_col'])
+        X, y, _ = prepare_features_target(df, drop_cols=['extra_col'])
 
         assert 'extra_col' not in X.columns
         assert 'feature1' in X.columns

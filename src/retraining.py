@@ -22,12 +22,19 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 @dataclass
 class RetrainingConfig:
     """Configuration for retraining."""
-    strategy: str  # 'static', 'scheduled', 'drift_triggered'
+    strategy: str  # 'static', 'scheduled', 'drift_triggered', 'online'
     schedule_days: int = 7  # for scheduled strategy
     psi_threshold: float = 0.2  # for drift-triggered
     ks_threshold: float = 0.05
     min_samples_for_retrain: int = 1000
     max_model_age_days: int = 90  # force retrain after this
+    # Online strategy parameters
+    online_model_type: str = 'adaptive_random_forest'  # 'logistic_regression', 'adaptive_random_forest', 'hoeffding_tree'
+    online_class_weight: Optional[Dict[int, float]] = None
+    online_categorical_features: Optional[List[str]] = None
+    online_use_class_balancer: bool = False
+    online_eval_interval: int = 500
+    online_performance_threshold: float = 0.95
 
 
 @dataclass
@@ -127,6 +134,106 @@ class DriftTriggeredStrategy(RetrainingStrategy):
         return 'drift_triggered'
 
 
+class OnlineStrategy(RetrainingStrategy):
+    """
+    Online/incremental learning strategy.
+
+    Instead of full batch retraining, this strategy uses River-based
+    incremental models that update continuously with each new sample.
+    """
+
+    def __init__(
+        self,
+        model_type: str = 'adaptive_random_forest',
+        class_weight: Optional[Dict[int, float]] = None,
+        drift_detector=None,
+        categorical_features: Optional[List[str]] = None,
+        eval_interval: int = 500,
+        performance_threshold: float = 0.95,
+        **model_params,
+    ):
+        """
+        Initialize online strategy.
+
+        Args:
+            model_type: River model type ('logistic_regression', 'adaptive_random_forest', 'hoeffding_tree')
+            class_weight: Class weights for imbalance
+            drift_detector: Optional drift detector for triggering model reset
+            categorical_features: Categorical feature names for OneHotEncoding
+            eval_interval: Evaluate metrics every N samples
+            performance_threshold: Fraction of previous PR-AUC to trigger reset (e.g., 0.95 = 5% degradation)
+            **model_params: Model-specific parameters
+        """
+        self.model_type = model_type
+        self.class_weight = class_weight
+        self.drift_detector = drift_detector
+        self.categorical_features = categorical_features or []
+        self.eval_interval = eval_interval
+        self.performance_threshold = performance_threshold
+        self.model_params = model_params
+
+        self.online_retrainer: Optional[Any] = None
+        self.last_eval_pr_auc: Optional[float] = None
+
+    def initialize(self):
+        """Initialize the online retrainer."""
+        from online_learning import create_online_retrainer
+        self.online_retrainer = create_online_retrainer(
+            model_type=self.model_type,
+            drift_detector=self.drift_detector,
+            class_weight=self.class_weight,
+            categorical_features=self.categorical_features,
+            eval_interval=self.eval_interval,
+            **self.model_params,
+        ).initialize()
+
+    def should_retrain(self, current_day, last_retrain_day, drift_result=None, model_age_days=0):
+        """
+        For online strategy, 'retrain' means resetting the model due to:
+        - Drift detected
+        - Performance degradation
+
+        Returns:
+            (should_reset_model, trigger_reason)
+        """
+        if self.online_retrainer is None:
+            return True, 'initial'
+
+        # Check drift
+        if drift_result:
+            for detector, detected in drift_result.items():
+                if detected:
+                    return True, f'drift_detected_{detector}'
+
+        # Check performance degradation using online metrics
+        if self.online_retrainer.performance_history:
+            current_pr = self.online_retrainer.performance_history[-1].get('pr_auc', 0)
+            if self.last_eval_pr_auc is not None:
+                if current_pr < self.last_eval_pr_auc * self.performance_threshold:
+                    return True, 'performance_degradation'
+            self.last_eval_pr_auc = current_pr
+
+        # Online strategy typically doesn't do full retrain on schedule
+        # It continuously updates. Return False for regular retrain.
+        return False, 'online_continuous'
+
+    def get_name(self):
+        return f'online_{self.model_type}'
+
+    def get_online_model(self):
+        """Get the online model for incremental updates."""
+        if self.online_retrainer is None:
+            self.initialize()
+        return self.online_retrainer.get_model()
+
+    def process_sample(self, x: Dict[str, float], y: int, score: Optional[float] = None) -> Dict[str, Any]:
+        """Process a single sample through the online model."""
+        if self.online_retrainer is None:
+            self.initialize()
+        assert self.online_retrainer is not None
+        return self.online_retrainer.partial_fit(x, y, score)
+
+
 class RetrainingOrchestrator:
     """
     Orchestrates retraining across strategies.
@@ -145,9 +252,9 @@ class RetrainingOrchestrator:
         self.config = config
         self.strategies: Dict[str, RetrainingStrategy] = {}
         self.retraining_history: List[RetrainingEvent] = []
-        self.current_model = None
-        self.current_model_name = None
-        self.last_retrain_day = None
+        self.current_model: Optional[Any] = None
+        self.current_model_name: Optional[str] = None
+        self.last_retrain_day: Optional[int] = None
         # Model versioning
         self.models_dir: Path = PROJECT_ROOT / "models" / "versions"
         self.versions: List[ModelVersion] = []
@@ -448,7 +555,7 @@ class RetrainingOrchestrator:
             'drift_triggered': DriftTriggeredStrategy(self.config.psi_threshold, self.config.ks_threshold),
         }
 
-        results = []
+        results: List[Dict[str, Any]] = []
 
         for strategy_name, strategy in strategies.items():
             print(f"\nSimulating {strategy_name} strategy...")
@@ -468,7 +575,7 @@ class RetrainingOrchestrator:
                 continue
 
             from data_prep import prepare_features_target
-            X_init, y_init = prepare_features_target(initial_data)
+            X_init, y_init, _ = prepare_features_target(initial_data)
 
             # Simple split for initial validation
             split_idx = int(len(X_init) * 0.8)
@@ -504,7 +611,7 @@ class RetrainingOrchestrator:
                 should_retrain, _, trigger = self.check_retrain(window_start, drift_result)
 
                 if should_retrain and len(train_data) >= self.config.min_samples_for_retrain:
-                    X_train, y_train = prepare_features_target(train_data)
+                    X_train, y_train, _ = prepare_features_target(train_data)
                     split_idx = int(len(X_train) * 0.8)
                     X_tr, y_tr = X_train.iloc[:split_idx], y_train.iloc[:split_idx]
                     X_val, y_val = X_train.iloc[split_idx:], y_train.iloc[split_idx:]
@@ -516,7 +623,7 @@ class RetrainingOrchestrator:
 
                 # Evaluate current model on test window
                 if self.current_model is not None:
-                    X_test, y_test = prepare_features_target(test_data)
+                    X_test, y_test, _ = prepare_features_target(test_data)
                     from models import evaluate_model
                     metrics = evaluate_model(self.current_model, X_test, y_test)
 
@@ -537,6 +644,12 @@ def create_retraining_orchestrator(
     schedule_days: int = 7,
     psi_threshold: float = 0.2,
     ks_threshold: float = 0.05,
+    # Online strategy parameters
+    online_model_type: str = 'adaptive_random_forest',
+    online_class_weight: Optional[Dict[int, float]] = None,
+    online_categorical_features: Optional[List[str]] = None,
+    online_eval_interval: int = 500,
+    online_performance_threshold: float = 0.95,
 ) -> RetrainingOrchestrator:
     """Factory function to create configured orchestrator."""
     config = RetrainingConfig(
@@ -544,16 +657,28 @@ def create_retraining_orchestrator(
         schedule_days=schedule_days,
         psi_threshold=psi_threshold,
         ks_threshold=ks_threshold,
+        online_model_type=online_model_type,
+        online_class_weight=online_class_weight,
+        online_categorical_features=online_categorical_features,
+        online_eval_interval=online_eval_interval,
+        online_performance_threshold=online_performance_threshold,
     )
     orchestrator = RetrainingOrchestrator(config)
 
     orchestrator.add_strategy('static', StaticStrategy())
     orchestrator.add_strategy('scheduled', ScheduledStrategy(schedule_days))
     orchestrator.add_strategy('drift_triggered', DriftTriggeredStrategy(psi_threshold, ks_threshold))
+    orchestrator.add_strategy('online', OnlineStrategy(
+        model_type=online_model_type,
+        class_weight=online_class_weight,
+        categorical_features=online_categorical_features,
+        eval_interval=online_eval_interval,
+        performance_threshold=online_performance_threshold,
+    ))
 
     return orchestrator
 
 
 if __name__ == '__main__':
     print("Retraining strategies module ready")
-    print("Strategies: Static, Scheduled, DriftTriggered")
+    print("Strategies: Static, Scheduled, DriftTriggered, Online")

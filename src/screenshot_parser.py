@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple, Any, List
 import re
 import json
+import mimetypes
+import signal
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,16 +19,62 @@ import pandas as pd
 try:
     import pytesseract
     from PIL import Image
+    from PIL.Image import Image as PILImage
     OCR_AVAILABLE = True
 except ImportError:
     OCR_AVAILABLE = False
-    pytesseract = None
-    Image = None
+    pytesseract = None  # type: ignore[assignment]
+    Image = None  # type: ignore[assignment]
+    PILImage = None  # type: ignore[assignment,misc]
 
 
 class ScreenshotParserError(Exception):
     """Raised when screenshot parsing fails."""
     pass
+
+
+# Security limits for screenshot parsing
+MAX_IMAGE_SIZE_MB = 10
+MAX_IMAGE_DIMENSION = 4000
+ALLOWED_MIME_TYPES = {'image/jpeg', 'image/png', 'image/webp', 'image/bmp'}
+OCR_TIMEOUT_SECONDS = 30
+
+
+class OCRTimeoutError(ScreenshotParserError):
+    """Raised when OCR times out."""
+    pass
+
+
+def _validate_image_file(image_path: Path) -> None:
+    """Validate image file before processing."""
+    # Check file size
+    file_size_mb = image_path.stat().st_size / (1024 * 1024)
+    if file_size_mb > MAX_IMAGE_SIZE_MB:
+        raise ScreenshotParserError(f"Image too large: {file_size_mb:.1f}MB > {MAX_IMAGE_SIZE_MB}MB limit")
+
+    # Check MIME type
+    mime_type, _ = mimetypes.guess_type(str(image_path))
+    if mime_type not in ALLOWED_MIME_TYPES:
+        raise ScreenshotParserError(f"Unsupported image type: {mime_type}. Allowed: {ALLOWED_MIME_TYPES}")
+
+    # Check image dimensions (without loading full image)
+    try:
+        if Image is not None:
+            with Image.open(image_path) as img:
+                width, height = img.size
+                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    raise ScreenshotParserError(
+                        f"Image dimensions too large: {width}x{height} > {MAX_IMAGE_DIMENSION}px limit"
+                    )
+    except Exception as e:
+        if isinstance(e, ScreenshotParserError):
+            raise
+        raise ScreenshotParserError(f"Cannot validate image dimensions: {e}")
+
+
+def _timeout_handler(signum, frame):
+    """Signal handler for OCR timeout."""
+    raise OCRTimeoutError(f"OCR timed out after {OCR_TIMEOUT_SECONDS} seconds")
 
 
 @dataclass
@@ -69,7 +117,7 @@ class ParsedTransaction:
                 ts = pd.to_datetime(self.timestamp)
                 features['TransactionDT'] = [int(ts.timestamp())]
                 features['hour'] = [ts.hour]
-                features['day_of_week'] = [ts.dayofweek]
+                features['day_of_week'] = [ts.day_of_week]
             except Exception:
                 features['TransactionDT'] = [0]
                 features['hour'] = [0]
@@ -211,13 +259,31 @@ class ScreenshotParser:
         return 'phonepe'
 
     def extract_text(self, image_path: Path) -> str:
-        """Extract text from image using OCR."""
+        """Extract text from image using OCR with validation and timeout."""
+        if not OCR_AVAILABLE or Image is None or pytesseract is None:
+            raise ScreenshotParserError("OCR not available - install pytesseract and pillow")
+
+        # Validate image before processing
+        _validate_image_file(image_path)
+
         try:
-            image = Image.open(image_path)
-            # Enhance image for better OCR
-            image = image.convert('RGB')
-            text = pytesseract.image_to_string(image)
-            return text.strip()
+            # Set up timeout for OCR (Unix only)
+            old_handler = signal.signal(signal.SIGALRM, _timeout_handler) if hasattr(signal, 'SIGALRM') else None
+            if old_handler is not None:
+                signal.alarm(OCR_TIMEOUT_SECONDS)
+
+            try:
+                image = Image.open(image_path)  # type: ignore[assignment]
+                # Enhance image for better OCR
+                image = image.convert('RGB')
+                text = pytesseract.image_to_string(image)
+                return text.strip()
+            finally:
+                if old_handler is not None:
+                    signal.alarm(0)
+                    signal.signal(signal.SIGALRM, old_handler)
+        except OCRTimeoutError:
+            raise
         except Exception as e:
             raise ScreenshotParserError(f"OCR failed: {e}")
 

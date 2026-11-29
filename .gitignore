@@ -1,9 +1,68 @@
-data/**/*.csv
-data/**/*.parquet
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.coverage
+coverage.json
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+venv/
+env/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (large files)
+data/*.parquet
+data/*.csv
+data/*.pkl
+data/*.joblib
+!data/.gitkeep
+
+# Models (large files)
 models/*.joblib
+models/*.pkl
 models/*.json
+!models/.gitkeep
+!models/versions/.gitkeep
+
+# Reports (generated)
+reports/*.json
 reports/*.csv
 reports/*.txt
-venv/
-__pycache__/
-.DS_Store
+!reports/.gitkeep
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+
+# PCAP files (network captures)
+*.pcap
+
+# Archives
+*.zip
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Local config
+config.local.yaml
+.env.local

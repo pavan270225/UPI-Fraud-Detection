@@ -12,7 +12,6 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-# Skip if OCR not available
 try:
     from src.screenshot_parser import (
         ScreenshotParser,
@@ -24,11 +23,10 @@ try:
     HAS_PARSER = True
 except ImportError:
     HAS_PARSER = False
+    OCR_AVAILABLE = False
 
-if HAS_PARSER:
-    from src.screenshot_parser import OCR_AVAILABLE
-
-pytestmark = pytest.mark.skipif(not OCR_AVAILABLE, reason="OCR dependencies not installed")
+# Only skip tests that require actual OCR to be installed
+skip_if_no_ocr = pytest.mark.skipif(not OCR_AVAILABLE, reason="OCR dependencies not installed")
 
 
 class TestParsedTransaction:
@@ -87,7 +85,8 @@ class TestScreenshotParser:
 
     @pytest.fixture
     def parser(self):
-        return ScreenshotParser()
+        with patch('src.screenshot_parser.OCR_AVAILABLE', True):
+            return ScreenshotParser()
 
     def test_detect_app_phonepe(self, parser):
         text = "PhonePe Payment Successful\nFrom: John\nTo: Jane"
@@ -125,13 +124,38 @@ class TestScreenshotParser:
         result = parser._extract_first_match(text, [r'From\s*[:\-]?\s*([A-Za-z\s]+)'])
         assert result is None
 
+    def test_hash_string_edge_cases(self):
+        txn = ParsedTransaction(app_type='phonepe')
+        assert txn._hash_string('') == 0
+        assert txn._hash_string('a') > 0
+        assert txn._hash_string('a') == txn._hash_string('a')  # deterministic
+
+    def test_extract_domain_edge_cases(self):
+        txn = ParsedTransaction(app_type='phonepe')
+        assert txn._extract_domain('user@okhdfcbank') == 'okhdfcbank'
+        assert txn._extract_domain('user@sbi') == 'sbi'
+        assert txn._extract_domain('noat') == 'unknown'
+        assert txn._extract_domain('@') == ''  # Empty string after @
+        assert txn._extract_domain('') == 'unknown'
+
+    def test_to_features_require_target(self):
+        txn = ParsedTransaction(app_type='phonepe', amount=100.0)
+        df = txn.to_features(require_target=True)
+        assert 'isFraud' in df.columns
+
+    def test_to_features_without_target(self):
+        txn = ParsedTransaction(app_type='phonepe', amount=100.0)
+        df = txn.to_features(require_target=False)
+        assert 'isFraud' not in df.columns
+
 
 class TestScreenshotParserMocked:
     """Tests with mocked OCR to avoid needing actual images."""
 
     @pytest.fixture
     def parser(self):
-        return ScreenshotParser()
+        with patch('src.screenshot_parser.OCR_AVAILABLE', True):
+            return ScreenshotParser()
 
     def test_parse_phonepe_mocked(self, parser):
         # Mock OCR output
@@ -150,8 +174,8 @@ class TestScreenshotParserMocked:
         """
 
         with patch.object(parser, 'extract_text', return_value=mock_text):
-            with patch('src.screenshot_parser.Image.open'):
-                with patch('src.screenshot_parser.pytesseract.image_to_string', return_value=mock_text):
+            with patch('src.screenshot_parser.Image', MagicMock()):
+                with patch('src.screenshot_parser.pytesseract', MagicMock()):
                     with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
                         result = parser.parse(Path(tmp.name))
 

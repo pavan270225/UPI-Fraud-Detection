@@ -33,11 +33,16 @@ from models import evaluate_model, get_model
 from drift_detection import DriftMonitor, population_stability_index, alert_key
 from shap_explainer import SHAPExplainer
 from pipeline import stage_train, stage_drift, stage_retrain
+from api import app as api_app  # API client for integration testing
 
-# API client for integration testing
+# Third-party imports
 from starlette.testclient import TestClient
-from api import app as api_app
-api_client = TestClient(api_app)
+
+def get_api_client():
+    """Lazy-load API client to ensure src is in path."""
+    return TestClient(api_app)
+
+api_client = None  # Initialized on first use
 
 # Page config
 st.set_page_config(
@@ -1936,7 +1941,6 @@ elif page == "🚀 Pipeline Control":
                     progress_bar.progress(100)
                     status_text.text("🎉 Full pipeline completed!")
                     show_toast("🎉 Full pipeline completed successfully!", "success")
-                    st.balloons()
                 except Exception as exc:
                     show_toast(f"❌ Pipeline failed: {exc}", "error")
                     status_text.text(f"❌ Failed: {exc}")
@@ -3793,7 +3797,6 @@ elif page == "📋 Reports":
                         show_toast(f"Run: jupyter notebook notebooks/{notebook}", "info")
         else:
             st.success("🎉 All reports are available!")
-            st.balloons()
 
     with tab_bundle:
         st.subheader("📦 Export All Reports as Bundle")
@@ -3911,7 +3914,7 @@ elif page == "🔌 API Integration":
         if st.button("🔍 Check Now", key="api_health_check", type="primary", use_container_width=True):
             with st.spinner("Checking API health..."):
                 try:
-                    response = api_client.get("/health")
+                    response = get_api_client().get("/health")
                     if response.status_code == 200:
                         st.session_state["api_health"] = {"status": "healthy", "data": response.json(), "time": pd.Timestamp.now()}
                         show_toast("✅ API is healthy!", "success")
@@ -4028,7 +4031,7 @@ elif page == "🔌 API Integration":
                 }
 
                 with st.spinner("Sending prediction request..."):
-                    response = api_client.post("/predict", json={
+                    response = get_api_client().post("/predict", json={
                         "dataset": api_dataset,
                         "model": api_model,
                         "features": features,
@@ -4130,7 +4133,7 @@ elif page == "🔌 API Integration":
                             files = {"image": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
                             data = {"dataset": screenshot_dataset, "model": screenshot_model}
 
-                            response = api_client.post("/predict_screenshot", data=data, files=files)
+                            response = get_api_client().post("/predict_screenshot", data=data, files=files)
 
                             if response.status_code == 200:
                                 result = response.json()
@@ -4260,7 +4263,7 @@ elif page == "🔌 API Integration":
                         st.stop()
 
                     with st.spinner(f"Scoring {len(features)} transactions..."):
-                        response = api_client.post("/predict", json={
+                        response = get_api_client().post("/predict", json={
                             "dataset": batch_dataset,
                             "model": batch_model,
                             "features": features,
