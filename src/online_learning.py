@@ -8,14 +8,22 @@ Implements River-based incremental models for continuous learning without full r
 - Online feature preprocessing
 """
 
-from pathlib import Path
-from typing import Dict, Any, Optional, List, Tuple, Union
-import json
 import warnings
+from pathlib import Path
+from typing import Any
+
 warnings.filterwarnings('ignore')
 
 try:
-    from river import linear_model, ensemble, tree, preprocessing, metrics, stream, utils
+    from river import (
+        ensemble,
+        linear_model,
+        metrics,
+        preprocessing,
+        stream,
+        tree,
+        utils,
+    )
     from river.base import Classifier
     RIVER_AVAILABLE = True
 except ImportError:
@@ -32,7 +40,6 @@ except ImportError:
 
 class OnlineLearningError(Exception):
     """Raised when online learning fails."""
-    pass
 
 
 class OnlineModelWrapper:
@@ -48,8 +55,8 @@ class OnlineModelWrapper:
     def __init__(
         self,
         model_type: str = 'logistic_regression',
-        class_weight: Optional[Dict[int, float]] = None,
-        categorical_features: Optional[List[str]] = None,
+        class_weight: dict[int, float] | None = None,
+        categorical_features: list[str] | None = None,
         mode: str = 'online',  # 'online' or 'batch'
         **model_params,
     ):
@@ -73,10 +80,10 @@ class OnlineModelWrapper:
         self.categorical_features = categorical_features or []
         self.mode = mode  # 'online' or 'batch'
         self.model_params = model_params
-        self.model: Optional[Classifier] = None
-        self.preprocessor: Optional[preprocessing.StandardScaler] = None
-        self.categorical_encoder: Optional[preprocessing.OneHotEncoder] = None
-        self.feature_names: Optional[List[str]] = None
+        self.model: Classifier | None = None
+        self.preprocessor: preprocessing.StandardScaler | None = None
+        self.categorical_encoder: preprocessing.OneHotEncoder | None = None
+        self.feature_names: list[str] | None = None
         self.n_samples_seen = 0
         self.metrics = {
             'accuracy': metrics.Accuracy(),
@@ -124,9 +131,9 @@ class OnlineModelWrapper:
 
     def learn_one(
         self,
-        x: Dict[str, float],
+        x: dict[str, float],
         y: int,
-        sample_weight: Optional[float] = None,
+        sample_weight: float | None = None,
     ) -> 'OnlineModelWrapper':
         """
         Incrementally update model with one sample.
@@ -183,7 +190,7 @@ class OnlineModelWrapper:
         self,
         X: pd.DataFrame,
         y: pd.Series,
-        sample_weights: Optional[pd.Series] = None,
+        sample_weights: pd.Series | None = None,
     ) -> 'OnlineModelWrapper':
         """
         Incrementally update model with a batch.
@@ -207,7 +214,7 @@ class OnlineModelWrapper:
 
         return self
 
-    def predict_one(self, x: Dict[str, float]) -> int:
+    def predict_one(self, x: dict[str, float]) -> int:
         """Predict class for one sample."""
         if self.categorical_encoder is not None:
             x = self.categorical_encoder.transform_one(x)
@@ -215,7 +222,7 @@ class OnlineModelWrapper:
             x = self.preprocessor.transform_one(x)
         return self.model.predict_one(x)
 
-    def predict_proba_one(self, x: Dict[str, float]) -> Dict[int, float]:
+    def predict_proba_one(self, x: dict[str, float]) -> dict[int, float]:
         """Predict class probabilities for one sample."""
         if self.categorical_encoder is not None:
             x = self.categorical_encoder.transform_one(x)
@@ -223,7 +230,7 @@ class OnlineModelWrapper:
             x = self.preprocessor.transform_one(x)
         return self.model.predict_proba_one(x)
 
-    def get_model_size(self) -> Dict[str, Any]:
+    def get_model_size(self) -> dict[str, Any]:
         """
         Get memory footprint of the model.
 
@@ -282,17 +289,17 @@ class OnlineModelWrapper:
         probas = self.predict_proba(X)
         return (probas >= threshold).astype(int)
 
-    def evaluate(self, X: pd.DataFrame, y: pd.Series) -> Dict[str, float]:
+    def evaluate(self, X: pd.DataFrame, y: pd.Series) -> dict[str, float]:
         """Evaluate model on batch."""
         from src.evaluation import compute_operational_metrics
         y_proba = self.predict_proba(X)
         return compute_operational_metrics(y.values, y_proba)
 
-    def get_metrics(self) -> Dict[str, float]:
+    def get_metrics(self) -> dict[str, float]:
         """Get current online metrics."""
         return {name: metric.get() for name, metric in self.metrics.items()}
 
-    def get_feature_importance(self) -> Optional[pd.DataFrame]:
+    def get_feature_importance(self) -> pd.DataFrame | None:
         """Get feature importance if available."""
         if hasattr(self.model, 'feature_importances_'):
             importances = self.model.feature_importances_
@@ -364,9 +371,9 @@ class OnlineRetrainer:
         model_type: str = 'adaptive_random_forest',
         buffer_size: int = 1000,
         eval_interval: int = 500,
-        class_weight: Optional[Dict[int, float]] = None,
+        class_weight: dict[int, float] | None = None,
         drift_detector=None,  # RiverDriftDetector instance
-        categorical_features: Optional[List[str]] = None,
+        categorical_features: list[str] | None = None,
         mode: str = 'online',  # 'online' or 'batch'
         **model_params,
     ):
@@ -392,10 +399,10 @@ class OnlineRetrainer:
         self.mode = mode
         self.model_params = model_params
 
-        self.model: Optional[OnlineModelWrapper] = None
-        self.buffer_X: List[Dict] = []
-        self.buffer_y: List[int] = []
-        self.performance_history: List[Dict] = []
+        self.model: OnlineModelWrapper | None = None
+        self.buffer_X: list[dict] = []
+        self.buffer_y: list[int] = []
+        self.performance_history: list[dict] = []
         self.retrain_count = 0
         self.n_samples_processed = 0
 
@@ -425,10 +432,10 @@ class OnlineRetrainer:
 
     def partial_fit(
         self,
-        x: Dict[str, float],
+        x: dict[str, float],
         y: int,
-        score: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        score: float | None = None,
+    ) -> dict[str, Any]:
         """
         Process one sample: update model, check drift, evaluate periodically.
 
@@ -460,8 +467,9 @@ class OnlineRetrainer:
             drift_results = self.drift_detector.update_score(score)
             drift_results.update(self.drift_detector.update_prediction(pred, y))
             result['drift_check'] = drift_results
-            if any(drift_results.values()):
-                result['drift_detected'] = True
+            result['drift_detected'] = any(drift_results.values())
+            # Also return which specific detectors fired
+            result['drift_detectors'] = [name for name, detected in drift_results.items() if detected]
 
         # Evaluate periodically
         if self.n_samples_processed % self.eval_interval == 0:
@@ -490,7 +498,7 @@ class OnlineRetrainer:
         self,
         X_test: pd.DataFrame,
         y_test: pd.Series,
-    ) -> Dict[str, float]:
+    ) -> dict[str, float]:
         """Evaluate current model on test set."""
         if self.model is None:
             return {}
@@ -504,9 +512,9 @@ class OnlineRetrainer:
 
     def should_retrain(
         self,
-        drift_result: Optional[Dict] = None,
+        drift_result: dict | None = None,
         min_samples: int = 1000,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """
         Determine if full batch retraining is needed.
 
@@ -534,7 +542,7 @@ class OnlineRetrainer:
 
         return False, 'no_trigger'
 
-    def get_model(self) -> Optional[OnlineModelWrapper]:
+    def get_model(self) -> OnlineModelWrapper | None:
         """Get the current online model."""
         return self.model
 
@@ -542,8 +550,8 @@ class OnlineRetrainer:
 def create_online_retrainer(
     model_type: str = 'adaptive_random_forest',
     drift_detector=None,
-    class_weight: Optional[Dict[int, float]] = None,
-    categorical_features: Optional[List[str]] = None,
+    class_weight: dict[int, float] | None = None,
+    categorical_features: list[str] | None = None,
     use_class_balancer: bool = False,
     mode: str = 'online',
     **params,
@@ -568,8 +576,8 @@ def create_online_retrainer(
 
 def convert_sklearn_to_river_dict(
     row: pd.Series,
-    feature_names: Optional[List[str]] = None,
-) -> Dict[str, float]:
+    feature_names: list[str] | None = None,
+) -> dict[str, float]:
     """Convert pandas Series to River feature dictionary."""
     if feature_names is None:
         feature_names = row.index.tolist()

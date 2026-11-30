@@ -216,7 +216,7 @@ class TestStageEvaluate:
         mock_load_ds = mocker.patch('src.pipeline.load_dataset')
         mock_split = mocker.patch('src.pipeline.split_data')
         mock_prep = mocker.patch('src.pipeline.prepare_features_target')
-        mock_load = mocker.patch('src.pipeline.joblib.load')
+        mock_load_model = mocker.patch('src.pipeline.load_model')
         mock_threshold = mocker.patch('src.pipeline.find_optimal_threshold')
         mock_report = mocker.patch('src.pipeline.generate_evaluation_report')
         mock_eval = mocker.patch('src.pipeline.evaluate_model')
@@ -242,7 +242,7 @@ class TestStageEvaluate:
         mock_prep.return_value = (pd.DataFrame({'f1': np.random.rand(15)}), pd.Series([0]*14 + [1]), None)
         mock_model = MagicMock()
         mock_model.predict_proba.return_value = np.column_stack([np.random.rand(15), np.random.rand(15)])
-        mock_load.return_value = mock_model
+        mock_load_model.return_value = (mock_model, None)
         mock_eval.return_value = {'pr_auc': 0.8}
         mock_threshold.return_value = (0.5, {'threshold': 0.5, 'f1': 0.6})
         mock_report.return_value = "Report text"
@@ -291,9 +291,9 @@ class TestStageShap:
     @patch('src.pipeline.load_dataset')
     @patch('src.pipeline.split_data')
     @patch('src.pipeline.prepare_features_target')
-    @patch('src.pipeline.joblib.load')
+    @patch('src.pipeline.load_model')
     @patch('src.pipeline.SHAPExplainer')
-    def test_stage_shap(self, mock_shap_class, mock_load, mock_prep,
+    def test_stage_shap(self, mock_shap_class, mock_load_model, mock_prep,
                          mock_split, mock_load_ds):
         mock_load_ds.return_value = (pd.DataFrame({'TransactionDT': range(100), 'isFraud': [0]*95 + [1]*5}), 'TransactionDT', 'isFraud')
         mock_split.return_value = (
@@ -308,7 +308,7 @@ class TestStageShap:
         ]
         mock_model = MagicMock()
         mock_model.predict_proba.return_value = np.column_stack([np.random.rand(20), np.random.rand(20)])
-        mock_load.return_value = mock_model
+        mock_load_model.return_value = (mock_model, None)
 
         mock_explainer = MagicMock()
         mock_shap_class.return_value = mock_explainer

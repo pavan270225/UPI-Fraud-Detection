@@ -4,26 +4,31 @@ Model training module for UPI Fraud Detection pipeline.
 Provides model factory, training loop, and persistence for baseline models.
 """
 
-from pathlib import Path
-from typing import Dict, Any, Optional, Tuple, List
 import inspect
 import json
+import warnings
+from pathlib import Path
+from typing import Any
+
+import sklearn
+
 import joblib
+import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
+import xgboost as xgb
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     average_precision_score,
     precision_score,
     recall_score,
     roc_auc_score,
 )
-import xgboost as xgb
-import lightgbm as lgb
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
 try:
     from catboost import CatBoostClassifier
     CATBOOST_AVAILABLE = True
@@ -36,10 +41,9 @@ except ImportError:
 
 class ModelTrainingError(Exception):
     """Raised when model training fails."""
-    pass
 
 
-MODEL_CONFIGS: Dict[str, Dict[str, Any]] = {
+MODEL_CONFIGS: dict[str, dict[str, Any]] = {
     'logistic_regression': {
         'class': LogisticRegression,
         'params': {
@@ -108,7 +112,7 @@ if CATBOOST_AVAILABLE:
 
 # Hyperparameter search grids for each model type.
 # Keys must match MODEL_CONFIGS model names.
-MODEL_PARAM_GRIDS: Dict[str, Dict[str, list]] = {
+MODEL_PARAM_GRIDS: dict[str, dict[str, list]] = {
     'logistic_regression': {
         'C': [0.01, 0.1, 1.0, 10.0, 100.0],
         'solver': ['lbfgs', 'liblinear'],
@@ -148,12 +152,12 @@ if CATBOOST_AVAILABLE:
 MODEL_PARAM_GRIDS = {k: v for k, v in MODEL_PARAM_GRIDS.items() if v is not None}
 
 
-def get_model(model_name: str, class_weight_params: Optional[Dict[str, Any]] = None) -> Any:
+def get_model(model_name: str, class_weight_params: dict[str, Any] | None = None) -> Any:
     """Factory function to get model instance with configured params."""
     if model_name not in MODEL_CONFIGS:
         raise ValueError(f"Unknown model: {model_name}. Choose from {list(MODEL_CONFIGS.keys())}")
     config = MODEL_CONFIGS[model_name]
-    params: Dict[str, Any] = config['params'].copy()
+    params: dict[str, Any] = config['params'].copy()
 
     # For LogisticRegression, we wrap in Pipeline, so param names need 'classifier__' prefix
     is_logistic = config['class'] is LogisticRegression
@@ -190,8 +194,8 @@ def train_model(
     model,
     X_train: pd.DataFrame,
     y_train: pd.Series,
-    X_val: Optional[pd.DataFrame] = None,
-    y_val: Optional[pd.Series] = None,
+    X_val: pd.DataFrame | None = None,
+    y_val: pd.Series | None = None,
     early_stopping_rounds: int = 50,
 ) -> Any:
     """Train model with optional validation for early stopping."""
@@ -211,7 +215,7 @@ def train_model(
         else:
             model.fit(X_train, y_train)
         return model
-    except Exception as e:
+    except (ValueError, RuntimeError, TypeError, AttributeError) as e:
         raise ModelTrainingError(f"Training failed for {model_name}: {e}")
 
 
@@ -223,10 +227,10 @@ def tune_hyperparameters(
     n_iter: int = 30,
     cv: int = 3,
     scoring=None,
-    class_weight_params: Optional[Dict] = None,
+    class_weight_params: dict | None = None,
     random_state: int = 42,
     n_jobs: int = -1,
-) -> Tuple[Any, Dict[str, Any]]:
+) -> tuple[Any, dict[str, Any]]:
     """Tune hyperparameters for a model using cross-validated search.
 
     Args:
@@ -297,12 +301,14 @@ def evaluate_model(
     model,
     X: pd.DataFrame,
     y: pd.Series,
-    k_values: List[int] = [50, 100, 200, 500],
-) -> Dict[str, Any]:
+    k_values: list[int] | None = None,
+) -> dict[str, Any]:
     """Evaluate model with multiple metrics."""
+    if k_values is None:
+        k_values = [50, 100, 200, 500]
     y_pred_proba = model.predict_proba(X)[:, 1]
     y_pred = (y_pred_proba >= 0.5).astype(int)
-    metrics: Dict[str, Any] = {
+    metrics: dict[str, Any] = {
         'pr_auc': average_precision_score(y, y_pred_proba),
         'roc_auc': roc_auc_score(y, y_pred_proba),
         'precision': precision_score(y, y_pred, zero_division=0),
@@ -325,10 +331,10 @@ def rolling_time_cv(
     train_window: int = 30,
     test_window: int = 7,
     time_col: str = 'TransactionDT',
-    class_weight_params: Optional[Dict] = None,
-    target_encoders: Optional[Dict] = None,
+    class_weight_params: dict | None = None,
+    target_encoders: dict | None = None,
     add_advanced_features: bool = False,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Rolling time-window cross-validation.
 
     Warning: If X contains target-encoded features (columns ending in '_te') fitted
@@ -341,18 +347,10 @@ def rolling_time_cv(
     if time_col not in X.columns:
         raise ValueError(f"Time column '{time_col}' not in features")
 
-    # Detect potential leakage from pre-fit target encoding
+    # Always drop any pre-existing target-encoded columns to prevent leakage.
+    # prepare_features_target will re-add them per-fold (fitting new or using provided encoders).
     te_cols = [c for c in X.columns if c.endswith('_te')]
-    if te_cols and target_encoders is None and not add_advanced_features:
-        raise ValueError(
-            f"Detected {len(te_cols)} target-encoded columns (_te suffix) without "
-            "target_encoders or add_advanced_features=True. "
-            "This causes data leakage across folds. "
-            "Either pass pre-fit target_encoders or set add_advanced_features=True "
-            "to fit encoders per-fold on training data only."
-        )
-    # If add_advanced_features=True, drop any pre-existing _te columns to avoid leakage
-    if add_advanced_features and te_cols:
+    if te_cols:
         X = X.drop(columns=te_cols)
     if time_col == 'step':
         time_days = (X[time_col] // 24).astype(int)
@@ -370,7 +368,7 @@ def rolling_time_cv(
     results = []
 
     # Import here to avoid circular dependency
-    from src.data_prep import prepare_features_target, _add_advanced_features_ieee
+    from src.data_prep import prepare_features_target
 
     for fold in range(n_splits):
         train_start = min_day + fold * step
@@ -435,7 +433,7 @@ def rolling_time_cv(
     return results
 
 
-def save_model(model, path: Path, metadata: Optional[Dict] = None) -> None:
+def save_model(model, path: Path, metadata: dict | None = None) -> None:
     """Save model and metadata with integrity checksum."""
     import hashlib
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -447,12 +445,13 @@ def save_model(model, path: Path, metadata: Optional[Dict] = None) -> None:
 
     if metadata:
         metadata['model_checksum'] = model_hash
+        metadata['sklearn_version'] = sklearn.__version__
         meta_path = path.with_suffix('.json')
         with open(meta_path, 'w') as f:
             json.dump(metadata, f, indent=2, default=str)
 
 
-def load_model(path: Path, verify_checksum: bool = True) -> Tuple[Any, Optional[Dict]]:
+def load_model(path: Path, verify_checksum: bool = True) -> tuple[Any, dict | None]:
     """Load model and metadata with optional checksum verification."""
     import hashlib
     if verify_checksum:
@@ -473,6 +472,20 @@ def load_model(path: Path, verify_checksum: bool = True) -> Tuple[Any, Optional[
     if meta_path.exists():
         with open(meta_path) as f:
             metadata = json.load(f)
+
+    # Check sklearn version compatibility
+    if metadata:
+        saved_version = metadata.get('sklearn_version')
+        if saved_version:
+            current_major_minor = '.'.join(sklearn.__version__.split('.')[:2])
+            saved_major_minor = '.'.join(saved_version.split('.')[:2])
+            if current_major_minor != saved_major_minor:
+                warnings.warn(
+                    f"Model was trained with scikit-learn {saved_version}, "
+                    f"but current version is {sklearn.__version__}. "
+                    f"Predictions may be affected.",
+                    UserWarning,
+                )
     return model, metadata
 
 
@@ -481,12 +494,12 @@ def train_all_baselines(
     y_train: pd.Series,
     X_val: pd.DataFrame,
     y_val: pd.Series,
-    class_weight_params: Optional[Dict] = None,
+    class_weight_params: dict | None = None,
     time_col: str = 'TransactionDT',
-) -> Dict[str, Dict]:
+) -> dict[str, dict]:
     """Train all baseline models and return results."""
     results = {}
-    for model_name in MODEL_CONFIGS.keys():
+    for model_name in MODEL_CONFIGS:
         print(f"\nTraining {model_name}...")
         model = get_model(model_name, class_weight_params)
         model = train_model(model, X_train, y_train, X_val, y_val)

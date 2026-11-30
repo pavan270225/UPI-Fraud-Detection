@@ -4,36 +4,38 @@ Evaluation module for UPI Fraud Detection pipeline.
 Computes operational metrics: PR-AUC, Precision@K, Recall@K, FP/100k, latency, retraining frequency.
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+import warnings
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.metrics import (
     average_precision_score,
+    confusion_matrix,
+    precision_recall_curve,
     precision_score,
     recall_score,
     roc_auc_score,
-    confusion_matrix,
-    precision_recall_curve,
 )
-import warnings
+
 warnings.filterwarnings('ignore')
 
 
 class EvaluationError(Exception):
     """Raised when evaluation fails."""
-    pass
 
 
 def compute_operational_metrics(
     y_true: np.ndarray,
     y_score: np.ndarray,
-    k_values: List[int] = [50, 100, 200, 500, 1000],
+    k_values: list[int] | None = None,
     alert_budget: int = 100,
-    total_transactions: Optional[int] = None,
-) -> Dict[str, float]:
+    total_transactions: int | None = None,
+) -> dict[str, float]:
     """Compute operational fraud detection metrics."""
+    if k_values is None:
+        k_values = [50, 100, 200, 500, 1000]
     metrics = {}
 
     metrics['pr_auc'] = average_precision_score(y_true, y_score)
@@ -83,7 +85,7 @@ def compute_operational_metrics(
 def compute_retraining_metrics(
     retraining_history: pd.DataFrame,
     total_days: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compute retraining operational metrics."""
     if retraining_history.empty:
         return {
@@ -98,8 +100,8 @@ def compute_retraining_metrics(
     model_ages = retraining_history['model_age_days'].values
     avg_age = float(np.mean(model_ages)) if len(model_ages) > 0 else 0.0
     max_age = float(np.max(model_ages)) if len(model_ages) > 0 else 0.0
-    trigger_counts: Dict[str, int] = retraining_history['trigger'].value_counts().to_dict()
-    trigger_breakdown: Dict[str, float] = {k: float(v) for k, v in trigger_counts.items()}
+    trigger_counts: dict[str, int] = retraining_history['trigger'].value_counts().to_dict()
+    trigger_breakdown: dict[str, float] = {k: float(v) for k, v in trigger_counts.items()}
 
     return {
         'retrain_count': int(retrain_count),
@@ -114,7 +116,7 @@ def compare_strategies_statistically(
     results_df: pd.DataFrame,
     metric: str = 'pr_auc',
     alpha: float = 0.05,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Statistical comparison of retraining strategies."""
     strategies = results_df['strategy'].unique()
     comparisons = {}
@@ -140,7 +142,7 @@ def compare_strategies_statistically(
     return comparisons
 
 
-def compute_latency_metrics(latencies: List[float]) -> Dict[str, float]:
+def compute_latency_metrics(latencies: list[float]) -> dict[str, float]:
     """Compute latency statistics."""
     if not latencies:
         return {}
@@ -157,10 +159,10 @@ def compute_latency_metrics(latencies: List[float]) -> Dict[str, float]:
 def generate_evaluation_report(
     model_name: str,
     dataset: str,
-    operational_metrics: Dict,
-    retraining_metrics: Dict,
-    cv_metrics: Optional[Dict] = None,
-    statistical_comparison: Optional[Dict] = None,
+    operational_metrics: dict,
+    retraining_metrics: dict,
+    cv_metrics: dict | None = None,
+    statistical_comparison: dict | None = None,
 ) -> str:
     """Generate human-readable evaluation report."""
     lines = [
@@ -205,7 +207,7 @@ def find_optimal_threshold(
     y_true: np.ndarray,
     y_score: np.ndarray,
     metric: str = 'f1',
-) -> Tuple[float, Dict]:
+) -> tuple[float, dict]:
     """Find optimal decision threshold."""
     precision, recall, thresholds = precision_recall_curve(y_true, y_score)
 

@@ -19,31 +19,28 @@ import json
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pandas as pd
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-import joblib
-import numpy as np
-import pandas as pd
-
 from data_prep import prepare_features_target
+from screenshot_parser import ScreenshotParserError, parse_screenshot
 from src.models import load_model
-from screenshot_parser import parse_screenshot, ScreenshotParserError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
 
 # Global model cache: key -> (model, metadata, mtime)
-_model_cache: Dict[str, Tuple[Any, Optional[Dict], float]] = {}
+_model_cache: dict[str, tuple[Any, dict | None, float]] = {}
 
 
-def load_model_for_api(dataset: str, model_name: str) -> Tuple[Any, Optional[Dict]]:
+def load_model_for_api(dataset: str, model_name: str) -> tuple[Any, dict | None]:
     """Load a trained model from disk.
 
     Looks for models/{dataset}_{model_name}.joblib and optional .json metadata.
@@ -104,7 +101,7 @@ async def predict(request: Request) -> JSONResponse:
     """
     try:
         body = await request.json()
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
 
     dataset = body.get("dataset", "ieee-cis")
@@ -166,7 +163,7 @@ async def predict(request: Request) -> JSONResponse:
             }
         )
 
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, RuntimeError, KeyError, TypeError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
@@ -211,8 +208,8 @@ async def predict_screenshot(request: Request) -> JSONResponse:
     try:
         model_name: str = "lightgbm"
         dataset: str = "ieee-cis"
-        image_file: Optional[Any] = None
-        image_path: Optional[str] = None
+        image_file: Any | None = None
+        image_path: str | None = None
 
         # Try multipart form data first
         content_type = request.headers.get("content-type", "")
@@ -239,7 +236,7 @@ async def predict_screenshot(request: Request) -> JSONResponse:
                     with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
                         tmp.write(base64.b64decode(image_base64))
                         image_path = tmp.name
-            except Exception:
+            except (json.JSONDecodeError, ValueError, base64.binascii.Error):
                 pass
 
         if not image_path:
@@ -257,7 +254,7 @@ async def predict_screenshot(request: Request) -> JSONResponse:
             # Clean up temp file
             try:
                 Path(image_path).unlink()
-            except Exception:
+            except OSError:
                 pass
 
         # Convert parsed transaction to features
@@ -316,10 +313,10 @@ async def predict_screenshot(request: Request) -> JSONResponse:
                 "predictions": results,
             })
 
-        except Exception as exc:  # noqa: BLE001
+        except (ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
             return JSONResponse({"error": f"Prediction failed: {exc}"}, status_code=500)
 
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 

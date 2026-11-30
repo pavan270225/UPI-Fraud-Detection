@@ -4,17 +4,18 @@ Ensemble module for UPI Fraud Detection pipeline.
 Provides weighted VotingClassifier ensemble of top models based on validation PR-AUC.
 """
 
-from pathlib import Path
-from typing import Dict, Any, Optional, List, Tuple
 import json
+from pathlib import Path
+from typing import Any
+
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import VotingClassifier
-from sklearn.base import clone
 
-from src.models import get_model, train_model, evaluate_model, save_model, load_model, train_all_baselines
-from src.data_prep import handle_class_imbalance
+from src.models import (
+    evaluate_model,
+)
 
 
 class ModelEnsemble:
@@ -22,8 +23,8 @@ class ModelEnsemble:
 
     def __init__(
         self,
-        models: Dict[str, Any],
-        weights: Optional[Dict[str, float]] = None,
+        models: dict[str, Any],
+        weights: dict[str, float] | None = None,
         voting: str = 'soft',
     ):
         """
@@ -35,7 +36,7 @@ class ModelEnsemble:
             voting: 'soft' for probability averaging, 'hard' for majority vote
         """
         self.models = models
-        self.weights = weights or {name: 1.0 for name in models.keys()}
+        self.weights = weights or {name: 1.0 for name in models}
         self.voting = voting
         self.ensemble_model = None
         self.feature_names = None
@@ -53,8 +54,8 @@ class ModelEnsemble:
         Returns:
             self for method chaining
         """
-        for name, model in self.models.items():
-            model.fit(X, y)
+        self._build_ensemble()
+        self.ensemble_model.fit(X, y)
         self._is_fitted = True
         return self
 
@@ -71,59 +72,70 @@ class ModelEnsemble:
         )
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
-        """Predict class probabilities using weighted soft voting."""
+        """Predict class probabilities using VotingClassifier's soft voting."""
         if self.voting != 'soft':
             raise ValueError("predict_proba requires soft voting")
 
-        probas = []
-        weights = []
-        for name, model in self.models.items():
-            try:
-                proba = model.predict_proba(X)[:, 1]
-                probas.append(proba)
-                weights.append(self.weights.get(name, 1.0))
-            except Exception as e:
-                print(f"Warning: Model {name} failed prediction: {e}")
+        if self.ensemble_model is None:
+            raise ValueError("Ensemble not fitted. Call fit() first.")
 
-        if not probas:
-            raise ValueError("All models failed to predict")
-
-        probas = np.array(probas)
-        weights = np.array(weights)
-        weights = weights / weights.sum()
-
-        weighted_proba = np.average(probas, axis=0, weights=weights)
-        return np.column_stack([1 - weighted_proba, weighted_proba])
+        return self.ensemble_model.predict_proba(X)
 
     def predict(self, X: pd.DataFrame, threshold: float = 0.5) -> np.ndarray:
         """Predict class labels."""
         proba = self.predict_proba(X)[:, 1]
         return (proba >= threshold).astype(int)
 
-    def evaluate(self, X: pd.DataFrame, y: pd.Series) -> Dict[str, float]:
+    def evaluate(self, X: pd.DataFrame, y: pd.Series) -> dict[str, float]:
         """Evaluate ensemble on test data."""
         return evaluate_model(self, X, y)
 
-    def get_feature_importance(self) -> Optional[pd.DataFrame]:
-        """Get weighted average feature importance across models."""
+    def get_feature_importance(self) -> pd.DataFrame | None:
+        """Get weighted average feature importance across models.
+
+        Uses the fitted estimators from VotingClassifier if available,
+        otherwise falls back to the original models.
+        """
         importances = []
         weights = []
 
-        for name, model in self.models.items():
-            weight = self.weights.get(name, 1.0)
-            try:
-                if hasattr(model, 'feature_importances_'):
-                    imp = model.feature_importances_
-                elif hasattr(model, 'get_feature_importance'):
-                    imp = model.get_feature_importance()
-                elif isinstance(model, VotingClassifier):
-                    continue
+        # Use fitted estimators from VotingClassifier if available
+        if self.ensemble_model is not None and hasattr(self.ensemble_model, 'estimators_'):
+            # VotingClassifier.estimators_ is a list of fitted estimators (no names)
+            # Match by position with original model names
+            model_names = list(self.models.keys())
+            for idx, model in enumerate(self.ensemble_model.estimators_):
+                if idx < len(model_names):
+                    name = model_names[idx]
                 else:
+                    name = f'estimator_{idx}'
+                weight = self.weights.get(name, 1.0)
+                try:
+                    if hasattr(model, 'feature_importances_'):
+                        imp = model.feature_importances_
+                    elif hasattr(model, 'get_feature_importance'):
+                        imp = model.get_feature_importance()
+                    else:
+                        continue
+                    importances.append(imp)
+                    weights.append(weight)
+                except (ValueError, AttributeError):
                     continue
-                importances.append(imp)
-                weights.append(weight)
-            except Exception:
-                continue
+        else:
+            # Fallback to original models
+            for name, model in self.models.items():
+                weight = self.weights.get(name, 1.0)
+                try:
+                    if hasattr(model, 'feature_importances_'):
+                        imp = model.feature_importances_
+                    elif hasattr(model, 'get_feature_importance'):
+                        imp = model.get_feature_importance()
+                    else:
+                        continue
+                    importances.append(imp)
+                    weights.append(weight)
+                except (ValueError, AttributeError):
+                    continue
 
         if not importances:
             return None
@@ -142,11 +154,11 @@ class ModelEnsemble:
 
         return pd.DataFrame({'importance': weighted_importance}).sort_values('importance', ascending=False).reset_index(drop=True)
 
-    def set_feature_names(self, feature_names: List[str]) -> None:
+    def set_feature_names(self, feature_names: list[str]) -> None:
         """Set feature names for importance tracking."""
         self.feature_names = feature_names
 
-    def save(self, path: Path, metadata: Optional[Dict] = None) -> None:
+    def save(self, path: Path, metadata: dict | None = None) -> None:
         """Save ensemble and metadata."""
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = {
@@ -170,13 +182,13 @@ class ModelEnsemble:
 
 
 def create_ensemble_from_results(
-    results: Dict[str, Dict],
+    results: dict[str, dict],
     X_train: pd.DataFrame,
     y_train: pd.Series,
     X_val: pd.DataFrame,
     y_val: pd.Series,
     top_k: int = 3,
-    class_weight_params: Optional[Dict] = None,
+    class_weight_params: dict | None = None,
 ) -> ModelEnsemble:
     """
     Create ensemble from training results.
@@ -210,6 +222,7 @@ def create_ensemble_from_results(
 
     ensemble = ModelEnsemble(models=models, weights=weights, voting='soft')
     ensemble.set_feature_names(X_train.columns.tolist())
+    ensemble.fit(X_train, y_train)
 
     return ensemble
 
@@ -221,10 +234,10 @@ def train_and_evaluate_ensemble(
     y_val: pd.Series,
     X_test: pd.DataFrame,
     y_test: pd.Series,
-    baseline_results: Dict[str, Dict],
+    baseline_results: dict[str, dict],
     top_k: int = 3,
-    class_weight_params: Optional[Dict] = None,
-) -> Tuple[ModelEnsemble, Dict[str, float]]:
+    class_weight_params: dict | None = None,
+) -> tuple[ModelEnsemble, dict[str, float]]:
     """
     Create ensemble from baseline results and evaluate on test set.
 
@@ -242,7 +255,7 @@ def train_and_evaluate_ensemble(
     )
 
     test_metrics = ensemble.evaluate(X_test, y_test)
-    print(f"\nEnsemble Test Metrics:")
+    print("\nEnsemble Test Metrics:")
     print(f"  PR-AUC: {test_metrics['pr_auc']:.4f}")
     print(f"  P@100: {test_metrics.get('precision_at_100', 'N/A')}")
     print(f"  R@100: {test_metrics.get('recall_at_100', 'N/A')}")

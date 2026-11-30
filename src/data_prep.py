@@ -4,23 +4,23 @@ Data preparation module for UPI Fraud Detection pipeline.
 Handles loading, preprocessing, and time-ordered splitting of IEEE-CIS and PaySim datasets.
 """
 
-from pathlib import Path
-from typing import Tuple, Dict, Optional, Union, List, Any
-import pandas as pd
-import numpy as np
-from sklearn.preprocessing import TargetEncoder
-from sklearn.model_selection import KFold
 import warnings
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.preprocessing import TargetEncoder
+
 warnings.filterwarnings('ignore', category=FutureWarning)
 
 
 class DataQualityError(Exception):
     """Raised when data validation fails."""
-    pass
 
 
 # Column dtype specifications for memory efficiency and consistency
-IEEE_CIS_DTYPES: Dict[str, Any] = {  # type: ignore[assignment]
+IEEE_CIS_DTYPES: dict[str, Any] = {  # type: ignore[assignment]
     'TransactionID': 'int64',
     'isFraud': 'int8',
     'TransactionDT': 'int64',
@@ -40,7 +40,7 @@ IEEE_CIS_DTYPES: Dict[str, Any] = {  # type: ignore[assignment]
     'R_emaildomain': 'category',
 }
 
-PAYSIM_DTYPES: Dict[str, Any] = {  # type: ignore[assignment]
+PAYSIM_DTYPES: dict[str, Any] = {  # type: ignore[assignment]
     'step': 'int32',
     'type': 'category',
     'amount': 'float32',
@@ -152,7 +152,7 @@ def time_ordered_split(
     train_ratio: float = 0.7,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
-) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Split dataframe by time order (no shuffling)."""
     assert abs(train_ratio + val_ratio + test_ratio - 1.0) < 1e-6, "Ratios must sum to 1"
     n = len(df)
@@ -170,14 +170,14 @@ def time_ordered_split(
 def prepare_features_target(
     df: pd.DataFrame,
     target_col: str = 'isFraud',
-    drop_cols: Optional[list] = None,
+    drop_cols: list | None = None,
     require_target: bool = True,
     add_features: bool = True,
     add_advanced_features: bool = False,
-    target_encoders: Optional[Dict] = None,
+    target_encoders: dict | None = None,
     fit_encoders: bool = True,
     return_encoders: bool = False,
-) -> Tuple[pd.DataFrame, Optional[pd.Series], Optional[Dict]]:
+) -> tuple[pd.DataFrame, pd.Series | None, dict | None]:
     """Separate features and target, drop non-feature columns, and optionally add engineered features.
 
     Args:
@@ -197,7 +197,7 @@ def prepare_features_target(
     X = df.copy()
 
     if target_col in X.columns:
-        y: Optional[pd.Series] = X[target_col].astype('int8')
+        y: pd.Series | None = X[target_col].astype('int8')
     elif require_target:
         raise ValueError(f"Target column '{target_col}' not found in dataframe")
     else:
@@ -278,9 +278,9 @@ def _add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _add_advanced_features_ieee(df: pd.DataFrame, y: Optional[pd.Series] = None,
-                                 target_encoders: Optional[Dict] = None,
-                                 fit_encoders: bool = True) -> Tuple[pd.DataFrame, Dict]:
+def _add_advanced_features_ieee(df: pd.DataFrame, y: pd.Series | None = None,
+                                 target_encoders: dict | None = None,
+                                 fit_encoders: bool = True) -> tuple[pd.DataFrame, dict]:
     """
     Add advanced engineered features for IEEE-CIS dataset.
 
@@ -390,9 +390,9 @@ def _add_advanced_features_ieee(df: pd.DataFrame, y: Optional[pd.Series] = None,
     return df, encoders
 
 
-def _add_advanced_features(df: pd.DataFrame, y: Optional[pd.Series] = None,
-                            target_encoders: Optional[Dict] = None,
-                            fit_encoders: bool = True) -> Tuple[pd.DataFrame, Dict]:
+def _add_advanced_features(df: pd.DataFrame, y: pd.Series | None = None,
+                            target_encoders: dict | None = None,
+                            fit_encoders: bool = True) -> tuple[pd.DataFrame, dict]:
     """Dispatch to dataset-specific advanced feature engineering."""
     if 'TransactionDT' in df.columns:
         return _add_advanced_features_ieee(df, y, target_encoders, fit_encoders)
@@ -404,7 +404,7 @@ def handle_class_imbalance(
     X_train: pd.DataFrame,
     y_train: pd.Series,
     method: str = 'class_weight',
-) -> Dict:
+) -> dict:
     """Return parameters for handling class imbalance.
 
     Returns dict with:
@@ -427,7 +427,7 @@ def apply_fe(df: pd.DataFrame, dataset_name: str = 'ieee-cis') -> pd.DataFrame:
     Apply feature engineering to raw dataframe.
 
     This is the public API used by dashboard and API for consistent feature engineering.
-    Matches the logic in _add_engineered_features used during training.
+    Delegates to _add_engineered_features for the shared logic.
 
     Args:
         df: Raw input dataframe
@@ -436,54 +436,21 @@ def apply_fe(df: pd.DataFrame, dataset_name: str = 'ieee-cis') -> pd.DataFrame:
     Returns:
         DataFrame with engineered features added
     """
-    df = df.copy()
+    df = _add_engineered_features(df)
 
-    # Time features
-    if 'TransactionDT' in df.columns:
-        # IEEE-CIS: TransactionDT is in seconds
-        df['hour'] = (df['TransactionDT'] // 3600) % 24
-        df['day'] = (df['TransactionDT'] // 86400).astype(int)
-        df['day_of_week'] = (df['day'] % 7).astype(int)
-        df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
-    elif 'step' in df.columns:
-        # PaySim: step is in hours
-        df['hour'] = df['step'] % 24
-        df['day'] = (df['step'] // 24).astype(int)
-        df['day_of_week'] = (df['day'] % 7).astype(int)
-        df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
-
-    # Amount features
-    amount_col = 'TransactionAmt' if 'TransactionAmt' in df.columns else 'amount'
-    if amount_col in df.columns:
-        df['amount_log'] = np.log1p(df[amount_col])
-        df['amount_round'] = (df[amount_col] % 1 == 0).astype('int')
-        # Amount percentile within hour (captures unusual amounts for time of day)
-        if 'hour' in df.columns:
-            df['amount_hour_rank'] = df.groupby('hour')[amount_col].rank(pct=True)
-        else:
-            df['amount_hour_rank'] = df[amount_col].rank(pct=True)
-
-    # Balance-based features (PaySim specific)
-    if 'oldbalanceOrg' in df.columns and 'newbalanceOrig' in df.columns:
-        df['orig_balance_diff'] = df['oldbalanceOrg'] - df['newbalanceOrig']
-        df['zero_balance_orig'] = (df['oldbalanceOrg'] == 0).astype('int')
-    if 'oldbalanceDest' in df.columns and 'newbalanceDest' in df.columns:
-        df['dest_balance_diff'] = df['newbalanceDest'] - df['oldbalanceDest']
-        df['zero_balance_dest'] = (df['oldbalanceDest'] == 0).astype('int')
-
-    # Card frequency feature (used by dashboard for ieee-cis)
+    # Card frequency feature (used by dashboard for ieee-cis) - additional feature not in _add_engineered_features
     if dataset_name == 'ieee-cis' and 'card1' in df.columns:
         df['card1_freq'] = df.groupby('card1')['card1'].transform('count')
 
     return df
 
 
-def prepare_xy(df: pd.DataFrame, target_col: str = 'isFraud') -> Tuple[pd.DataFrame, pd.Series]:
+def prepare_xy(df: pd.DataFrame, target_col: str = 'isFraud') -> tuple[pd.DataFrame, pd.Series]:
     """
     Prepare X, y from dataframe for model scoring.
 
-    Drops non-feature columns, encodes categoricals, fills missing values.
-    Used by dashboard and API for consistent preprocessing.
+    Thin wrapper around prepare_features_target for consistent preprocessing.
+    Used by dashboard and API.
 
     Args:
         df: DataFrame with features (and optionally target)
@@ -492,21 +459,10 @@ def prepare_xy(df: pd.DataFrame, target_col: str = 'isFraud') -> Tuple[pd.DataFr
     Returns:
         (X, y) where X has encoded features, y is target or zeros for inference
     """
-    X = df.copy()
-    y = X[target_col].astype('int8') if target_col in X.columns else pd.Series(0, index=X.index)
-
-    # Drop non-feature columns
-    drop_cols = ['TransactionID', 'TransactionDT', target_col]
-    X = X.drop(columns=[c for c in drop_cols if c in X.columns])
-
-    # Encode categorical/object/string columns to integer codes so sklearn models can consume them.
-    # Matches prepare_features_target encoding strategy.
-    for col in X.select_dtypes(include=['category', 'object', 'string']).columns:
-        X[col] = X[col].astype('category').cat.codes
-
-    # Fill missing with sentinel
-    X = X.fillna(MISSING_VALUE)
-
+    X, y, _ = prepare_features_target(
+        df, target_col=target_col, require_target=False, add_features=True,
+        add_advanced_features=False, return_encoders=False
+    )
     return X, y
 
 
