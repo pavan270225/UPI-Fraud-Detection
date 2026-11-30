@@ -16,9 +16,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 import yaml
@@ -26,7 +24,7 @@ import yaml
 # Ensure `src` is importable when run as a script.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from data_prep import (  # noqa: E402
+from src.data_prep import (
     DataQualityError,
     handle_class_imbalance,
     load_ieee_cis,
@@ -34,45 +32,34 @@ from data_prep import (  # noqa: E402
     prepare_features_target,
     time_ordered_split,
 )
-from src.models import (  # noqa: E402
+from src.drift_detection import (
+    DriftMonitor,
+)
+from src.drift_river import (
+    StreamingDriftMonitor,
+)
+from src.ensemble import (
+    train_and_evaluate_ensemble,
+)
+from src.evaluation import (
+    find_optimal_threshold,
+    generate_evaluation_report,
+)
+from src.online_learning import (
+    create_online_retrainer,
+)
+from src.shap_explainer import (
+    SHAPExplainer,
+)
+from src.models import (
     MODEL_CONFIGS,
     ModelTrainingError,
     evaluate_model,
     get_model,
     load_model,
     save_model,
-    train_model,
     train_all_baselines,
-)
-from drift_detection import (  # noqa: E402
-    DriftMonitor,
-)
-from drift_river import (  # noqa: E402
-    RiverDriftDetector,
-    StreamingDriftMonitor,
-)
-from shap_explainer import (  # noqa: E402
-    SHAPExplainer,
-)
-from retraining import (  # noqa: E402
-    DriftTriggeredStrategy,
-    RetrainingOrchestrator,
-    create_retraining_orchestrator,
-)
-from evaluation import (  # noqa: E402
-    compute_operational_metrics,
-    generate_evaluation_report,
-    find_optimal_threshold,
-)
-from ensemble import (  # noqa: E402
-    ModelEnsemble,
-    create_ensemble_from_results,
-    train_and_evaluate_ensemble,
-)
-from online_learning import (  # noqa: E402
-    OnlineModelWrapper,
-    OnlineRetrainer,
-    create_online_retrainer,
+    train_model,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -112,7 +99,25 @@ def ensure_dirs() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def load_config(config_path: Optional[Path] = None) -> Dict:
+def validate_model_availability(model_name: str, config: dict, stage: str) -> str:
+    """Validate model availability, fall back if not installed."""
+    from src.models import MODEL_CONFIGS
+    if model_name in MODEL_CONFIGS:
+        return model_name
+    # Fallback order
+    for fallback in ['random_forest', 'xgboost', 'lightgbm', 'logistic_regression']:
+        if fallback in MODEL_CONFIGS:
+            import warnings
+            warnings.warn(
+                f"Model '{model_name}' not available for {stage} (not installed). "
+                f"Falling back to '{fallback}'.",
+                UserWarning,
+            )
+            return fallback
+    raise PipelineError("No models available")
+
+
+def load_config(config_path: Path | None = None) -> dict:
     """Load pipeline configuration from a YAML file.
 
     Returns an empty dict if the file does not exist.
@@ -125,7 +130,7 @@ def load_config(config_path: Optional[Path] = None) -> Dict:
     return {}
 
 
-def load_dataset(dataset: str) -> Tuple[pd.DataFrame, str, str]:
+def load_dataset(dataset: str) -> tuple[pd.DataFrame, str, str]:
     """Load a dataset by name. Returns (df, time_col, target_col)."""
     if dataset not in DATASET_SPECS:
         raise PipelineError(
@@ -147,7 +152,7 @@ def split_data(
     train_ratio: float = 0.7,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
-) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Time-ordered train/val/test split."""
     return time_ordered_split(
         df, time_col, train_ratio=train_ratio, val_ratio=val_ratio, test_ratio=test_ratio
@@ -156,7 +161,7 @@ def split_data(
 
 def stage_train(
     dataset: str,
-    model_name: Optional[str] = None,
+    model_name: str | None = None,
     train_ratio: float = 0.7,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
@@ -166,7 +171,7 @@ def stage_train(
     create_ensemble: bool = False,
     top_k: int = 3,
     advanced_features: bool = False,
-) -> Dict:
+) -> dict:
     """Train model(s) on a dataset. If model_name is None, trains all baselines."""
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
@@ -190,7 +195,7 @@ def stage_train(
         X_train, y_train, method=class_weight_method
     )
 
-    results: Dict = {
+    results: dict = {
         "dataset": dataset,
         "train_shape": X_train.shape,
         "val_shape": X_val.shape,
@@ -252,7 +257,7 @@ def stage_train(
                 advanced_features=advanced_features,
             )
             results["ensemble"] = ensemble_results
-        except Exception as exc:  # noqa: BLE001
+        except (ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
             log(f"  ERROR creating ensemble: {exc}")
             results["ensemble"] = {"error": str(exc)}
 
@@ -262,8 +267,8 @@ def stage_train(
 def stage_evaluate(
     dataset: str,
     model_name: str,
-    model_path: Optional[Path] = None,
-) -> Dict:
+    model_path: Path | None = None,
+) -> dict:
     """Evaluate a saved model on the test split."""
     # Load metadata first to check if advanced features were used
     if model_path is None:
@@ -321,8 +326,8 @@ def stage_drift(
     dataset: str,
     reference_window_days: int = 7,
     current_window_days: int = 7,
-    score_col: Optional[str] = None,
-) -> Dict:
+    score_col: str | None = None,
+) -> dict:
     """Run PSI/KS drift detection between two time windows."""
     df, time_col, target_col = load_dataset(dataset)
     time_days = (df[time_col] // 86400).astype(int) if df[time_col].max() > 1000 else df[time_col]
@@ -368,10 +373,10 @@ def stage_drift(
 def stage_shap(
     dataset: str,
     model_name: str,
-    model_path: Optional[Path] = None,
+    model_path: Path | None = None,
     max_background: int = 500,
     max_samples: int = 1000,
-) -> Dict:
+) -> dict:
     """Compute SHAP global importance for a model on the test split."""
     try:
         import shap  # noqa: F401
@@ -398,7 +403,7 @@ def stage_shap(
     train_df, _, _ = split_data(df, time_col, train_ratio=0.8, val_ratio=0.0, test_ratio=0.2)
 
     X_train, _, _ = prepare_features_target(train_df, target_col=target_col, add_advanced_features=use_advanced)
-    X_test, y_test, _ = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
+    X_test, _y_test, _ = prepare_features_target(test_df, target_col=target_col, add_advanced_features=use_advanced)
 
     model, _ = load_model(model_path, verify_checksum=True)
 
@@ -445,7 +450,7 @@ def stage_retrain(
     ks_threshold: float = 0.05,
     force: bool = False,
     quiet: bool = False,
-) -> Dict:
+) -> dict:
     """Drift-triggered retraining: train baseline, check drift, retrain if triggered.
 
     Trains an initial model on the train split, runs PSI/KS drift detection
@@ -480,7 +485,7 @@ def stage_retrain(
     drift_detected = len(alerts) > 0
 
     retrained = False
-    trigger: Optional[str] = None
+    trigger: str | None = None
     if force or drift_detected:
         trigger = "force" if force else "drift_detected"
         log(f"  Retraining triggered by: {trigger}")
@@ -525,7 +530,7 @@ def stage_retrain(
 
 def stage_ensemble(
     dataset: str,
-    model_name: Optional[str] = None,
+    model_name: str | None = None,
     train_ratio: float = 0.7,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
@@ -534,7 +539,7 @@ def stage_ensemble(
     save: bool = True,
     quiet: bool = False,
     advanced_features: bool = False,
-) -> Dict:
+) -> dict:
     """Create ensemble from top-k models weighted by validation PR-AUC."""
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
@@ -591,34 +596,32 @@ def stage_river_drift(
     psi_threshold: float = 0.2,
     ks_threshold: float = 0.05,
     score_threshold: float = 0.5,
-    river_detectors: Optional[List[str]] = None,
+    river_detectors: list[str] | None = None,
     quiet: bool = False,
-) -> Dict:
-    """Run River-based streaming concept drift detection."""
+    model=None,  # Pre-trained model to use for scoring
+) -> dict:
+    """Run River-based streaming concept drift detection.
+
+    Requires a pre-trained model. If model is None, trains LightGBM on the training split.
+    """
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
 
-    # Use a model to get scores (use lightgbm as default if available)
     # Split data first
     train_df, _, test_df = split_data(df, time_col, 0.7, 0.15, 0.15)
     X_train, y_train = prepare_features_target(train_df, target_col=target_col)
     X_test, y_test = prepare_features_target(test_df, target_col=target_col)
 
-    try:
-        from models import get_model, train_model
-        from data_prep import handle_class_imbalance
+    # Get or train model
+    if model is None:
+        from src.data_prep import handle_class_imbalance
+        from src.models import get_model, train_model
         class_weight_params = handle_class_imbalance(X_train, y_train, method="class_weight")
         model = get_model("lightgbm", class_weight_params)
         model = train_model(model, X_train, y_train)
-        scores = model.predict_proba(X_test)[:, 1]
-        predictions = (scores >= score_threshold).astype(int)
-    except Exception as e:
-        log(f"Warning: Could not train model for drift detection: {e}")
-        # Use dummy scores for demonstration
-        import numpy as np
-        n = len(X_test)
-        scores = np.random.random(n)
-        predictions = (scores >= score_threshold).astype(int)
+
+    scores = model.predict_proba(X_test)[:, 1]
+    predictions = (scores >= score_threshold).astype(int)
 
     # Split scores into reference and current windows
     ref_scores = scores[:reference_window_size]
@@ -678,7 +681,7 @@ def stage_online_learning(
     class_weight_method: str = "class_weight",
     save: bool = True,
     quiet: bool = False,
-) -> Dict:
+) -> dict:
     """Run online/incremental learning on streaming data."""
     log = print if not quiet else lambda *a, **k: None
     df, time_col, target_col = load_dataset(dataset)
@@ -745,7 +748,7 @@ def stage_online_learning(
     return results
 
 
-def build_arg_parser(config: Optional[Dict] = None) -> argparse.ArgumentParser:
+def build_arg_parser(config: dict | None = None) -> argparse.ArgumentParser:
     config = config or {}
     train_cfg = config.get("train", {})
     drift_cfg = config.get("drift", {})
@@ -873,7 +876,7 @@ def build_arg_parser(config: Optional[Dict] = None) -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[list] = None) -> int:
+def main(argv: list | None = None) -> int:
     # First pass: load config file (--config flag)
     pre_parser = argparse.ArgumentParser(add_help=False)
     pre_parser.add_argument("--config", type=Path, default=None)
@@ -885,11 +888,21 @@ def main(argv: Optional[list] = None) -> int:
 
     ensure_dirs()
 
+    # Validate model availability from config if not overridden by CLI
+    def get_model_name(stage: str, cli_model: str | None, config_key: str) -> str | None:
+        if cli_model:
+            return cli_model
+        cfg_model = config.get(config_key, {}).get("model")
+        if cfg_model:
+            return validate_model_availability(cfg_model, config, stage)
+        return None
+
     try:
         if args.stage == "train":
+            model_name = get_model_name("train", args.model, "train")
             stage_train(
                 dataset=args.dataset,
-                model_name=args.model,
+                model_name=model_name,
                 train_ratio=args.train_ratio,
                 val_ratio=args.val_ratio,
                 test_ratio=args.test_ratio,
@@ -900,9 +913,10 @@ def main(argv: Optional[list] = None) -> int:
                 advanced_features=getattr(args, 'advanced_features', False),
             )
         elif args.stage == "retrain":
+            model_name = get_model_name("retrain", args.model, "retrain")
             stage_retrain(
                 dataset=args.dataset,
-                model_name=args.model,
+                model_name=model_name,
                 train_ratio=args.train_ratio,
                 val_ratio=args.val_ratio,
                 test_ratio=args.test_ratio,
@@ -912,9 +926,10 @@ def main(argv: Optional[list] = None) -> int:
                 quiet=args.quiet,
             )
         elif args.stage == "evaluate":
+            model_name = get_model_name("evaluate", args.model, "evaluate")
             stage_evaluate(
                 dataset=args.dataset,
-                model_name=args.model,
+                model_name=model_name,
                 model_path=args.model_path,
             )
         elif args.stage == "drift":
@@ -925,9 +940,10 @@ def main(argv: Optional[list] = None) -> int:
                 score_col=args.score_col,
             )
         elif args.stage == "shap":
+            model_name = get_model_name("shap", args.model, "shap")
             stage_shap(
                 dataset=args.dataset,
-                model_name=args.model,
+                model_name=model_name,
                 model_path=args.model_path,
                 max_background=args.max_background,
                 max_samples=args.max_samples,
@@ -945,9 +961,10 @@ def main(argv: Optional[list] = None) -> int:
             )
         elif args.stage == "run-all":
             adv = getattr(args, 'advanced_features', False)
+            model_name = get_model_name("run-all", args.model, "run_all")
             stage_train(
                 dataset=args.dataset,
-                model_name=args.model,
+                model_name=model_name,
                 train_ratio=args.train_ratio,
                 val_ratio=args.val_ratio,
                 test_ratio=args.test_ratio,
@@ -1000,7 +1017,7 @@ def main(argv: Optional[list] = None) -> int:
     except PipelineError as exc:
         print(f"Pipeline error: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         print(f"Unexpected error: {exc}", file=sys.stderr)
         return 1
 

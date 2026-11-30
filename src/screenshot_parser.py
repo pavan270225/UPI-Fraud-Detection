@@ -5,15 +5,13 @@ Extracts transaction features from PhonePe and Google Pay payment screenshots
 using OCR and parses them into model-ready feature vectors.
 """
 
-from pathlib import Path
-from typing import Dict, Optional, Tuple, Any, List
-import re
-import json
 import mimetypes
+import re
+import multiprocessing
 from dataclasses import dataclass
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from pathlib import Path
+from queue import Empty
 
-import numpy as np
 import pandas as pd
 
 try:
@@ -30,7 +28,6 @@ except ImportError:
 
 class ScreenshotParserError(Exception):
     """Raised when screenshot parsing fails."""
-    pass
 
 
 # Security limits for screenshot parsing
@@ -42,7 +39,6 @@ OCR_TIMEOUT_SECONDS = 30
 
 class OCRTimeoutError(ScreenshotParserError):
     """Raised when OCR times out."""
-    pass
 
 
 def _validate_image_file(image_path: Path) -> None:
@@ -66,25 +62,39 @@ def _validate_image_file(image_path: Path) -> None:
                     raise ScreenshotParserError(
                         f"Image dimensions too large: {width}x{height} > {MAX_IMAGE_DIMENSION}px limit"
                     )
-    except Exception as e:
+    except (OSError, ValueError, AttributeError) as e:
         if isinstance(e, ScreenshotParserError):
             raise
         raise ScreenshotParserError(f"Cannot validate image dimensions: {e}")
+
+
+def _run_ocr_worker(image_path_str: str, result_queue: multiprocessing.Queue) -> None:
+    """Worker function for multiprocessing OCR - must be at module level for pickling on Windows/macOS."""
+    try:
+        if Image is None or pytesseract is None:
+            result_queue.put(('error', "OCR not available - install pytesseract and pillow"))
+            return
+        image = Image.open(image_path_str)
+        image = image.convert('RGB')
+        text = pytesseract.image_to_string(image)
+        result_queue.put(('success', text))
+    except Exception as e:
+        result_queue.put(('error', str(e)))
 
 
 @dataclass
 class ParsedTransaction:
     """Parsed transaction data from screenshot."""
     app_type: str  # 'phonepe' or 'gpay'
-    amount: Optional[float] = None
-    sender_name: Optional[str] = None
-    sender_upi: Optional[str] = None
-    receiver_name: Optional[str] = None
-    receiver_upi: Optional[str] = None
-    transaction_id: Optional[str] = None
-    timestamp: Optional[str] = None
-    status: Optional[str] = None
-    bank_name: Optional[str] = None
+    amount: float | None = None
+    sender_name: str | None = None
+    sender_upi: str | None = None
+    receiver_name: str | None = None
+    receiver_upi: str | None = None
+    transaction_id: str | None = None
+    timestamp: str | None = None
+    status: str | None = None
+    bank_name: str | None = None
     raw_text: str = ""
 
     def to_features(self, target_col: str = 'isFraud', require_target: bool = False) -> pd.DataFrame:
@@ -113,7 +123,7 @@ class ParsedTransaction:
                 features['TransactionDT'] = [int(ts.timestamp())]
                 features['hour'] = [ts.hour]
                 features['day_of_week'] = [ts.day_of_week]
-            except Exception:
+            except (ValueError, TypeError, pd.errors.ParserError):
                 features['TransactionDT'] = [0]
                 features['hour'] = [0]
                 features['day_of_week'] = [0]
@@ -246,37 +256,47 @@ class ScreenshotParser:
         if any(kw in text_lower for kw in ['phonepe', 'phone pe']):
             return 'phonepe'
         # Check for Google Pay variants (more specific matches)
-        elif any(kw in text_lower for kw in ['google pay', 'gpay', 'googlepay']):
-            return 'gpay'
-        elif 'tez' in text_lower and 'payment' in text_lower:
+        elif any(kw in text_lower for kw in ['google pay', 'gpay', 'googlepay']) or 'tez' in text_lower and 'payment' in text_lower:
             return 'gpay'
         # Default to phonepe if unclear
         return 'phonepe'
 
     def extract_text(self, image_path: Path) -> str:
-        """Extract text from image using OCR with validation and timeout."""
+        """Extract text from image using OCR with validation and timeout.
+
+        Uses multiprocessing to enforce timeout (threads cannot interrupt C code).
+        Module-level worker function ensures pickling works on Windows/macOS (spawn/forkserver).
+        """
         if not OCR_AVAILABLE or Image is None or pytesseract is None:
             raise ScreenshotParserError("OCR not available - install pytesseract and pillow")
 
         # Validate image before processing
         _validate_image_file(image_path)
 
-        # Cross-platform timeout using ThreadPoolExecutor (works on Windows too)
-        def _run_ocr():
-            image = Image.open(image_path)  # type: ignore[assignment]
-            # Enhance image for better OCR
-            image = image.convert('RGB')
-            return pytesseract.image_to_string(image)
+        # Use multiprocessing to enforce timeout on Tesseract C code
+        result_queue: multiprocessing.Queue = multiprocessing.Queue()
+        process = multiprocessing.Process(
+            target=_run_ocr_worker,
+            args=(str(image_path), result_queue),
+            daemon=True
+        )
+        process.start()
+        process.join(timeout=OCR_TIMEOUT_SECONDS)
+
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=1)
+            raise OCRTimeoutError(f"OCR timed out after {OCR_TIMEOUT_SECONDS} seconds")
 
         try:
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(_run_ocr)
-                text = future.result(timeout=OCR_TIMEOUT_SECONDS)
-                return text.strip()
-        except FuturesTimeoutError:
-            raise OCRTimeoutError(f"OCR timed out after {OCR_TIMEOUT_SECONDS} seconds")
-        except Exception as e:
-            raise ScreenshotParserError(f"OCR failed: {e}")
+            status, result = result_queue.get_nowait()
+        except Empty:
+            raise ScreenshotParserError("OCR process completed but returned no result")
+
+        if status == 'error':
+            raise ScreenshotParserError(f"OCR failed: {result}")
+
+        return result.strip()
 
     def parse(self, image_path: Path) -> ParsedTransaction:
         """Parse a payment screenshot and extract transaction features."""
@@ -303,7 +323,7 @@ class ScreenshotParser:
 
         return transaction
 
-    def _extract_amount(self, text: str, patterns: Dict) -> Optional[float]:
+    def _extract_amount(self, text: str, patterns: dict) -> float | None:
         """Extract and parse amount from text."""
         for pattern in patterns.get('amount', []):
             matches = re.findall(pattern, text, re.IGNORECASE)
@@ -313,7 +333,7 @@ class ScreenshotParser:
                 return max(amounts) if amounts else None
         return None
 
-    def _extract_first_match(self, text: str, patterns: List[str]) -> Optional[str]:
+    def _extract_first_match(self, text: str, patterns: list[str]) -> str | None:
         """Extract first matching pattern from text."""
         for pattern in patterns:
             match = re.search(pattern, text, re.IGNORECASE)

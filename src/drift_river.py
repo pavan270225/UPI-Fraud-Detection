@@ -10,16 +10,19 @@ Implements streaming drift detectors from River library:
 - KSWIN: Kolmogorov-Smirnov Windowing
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
 import json
 import warnings
+from pathlib import Path
+from typing import Any
+
 warnings.filterwarnings('ignore')
 
 try:
     from river import drift
     from river.drift import ADWIN, KSWIN
-    from river.drift.binary import DDM, EDDM, HDDMA as HDDM_A, HDDMW as HDDM_W
+    from river.drift.binary import DDM, EDDM
+    from river.drift.binary import HDDMA as HDDM_A
+    from river.drift.binary import HDDMW as HDDM_W
     RIVER_AVAILABLE = True
 except ImportError:
     RIVER_AVAILABLE = False
@@ -29,7 +32,6 @@ except ImportError:
 
 class RiverDriftError(Exception):
     """Raised when River drift detection fails."""
-    pass
 
 
 class RiverDriftDetector:
@@ -43,7 +45,7 @@ class RiverDriftDetector:
 
     def __init__(
         self,
-        detectors: Optional[List[str]] = None,
+        detectors: list[str] | None = None,
         score_threshold: float = 0.5,
     ):
         """
@@ -62,8 +64,8 @@ class RiverDriftDetector:
 
         self.score_threshold = score_threshold
         self.detector_names = detectors or ['adwin', 'ddm', 'eddm', 'hddm_a', 'hddm_w', 'kswin']
-        self.detectors: Dict[str, Any] = {}
-        self.drift_history: List[Dict] = {}
+        self.detectors: dict[str, Any] = {}
+        self.drift_history: list[dict] = {}
         self._initialize_detectors()
 
     def _initialize_detectors(self) -> None:
@@ -83,10 +85,10 @@ class RiverDriftDetector:
                 try:
                     self.detectors[name_lower] = detector_map[name_lower]()
                     self.drift_history[name_lower] = []
-                except Exception as e:
+                except (ImportError, ValueError, TypeError) as e:
                     print(f"Warning: Failed to initialize {name}: {e}")
 
-    def update_score(self, score: float) -> Dict[str, bool]:
+    def update_score(self, score: float) -> dict[str, bool]:
         """
         Update detectors with a prediction score (for distribution monitoring).
 
@@ -116,12 +118,12 @@ class RiverDriftDetector:
                         'score': score,
                         'detector': name,
                     })
-            except Exception as e:
+            except (ValueError, AttributeError, TypeError) as e:
                 print(f"Warning: Detector {name} update failed: {e}")
                 results[name] = False
         return results
 
-    def update_prediction(self, prediction: int, true_label: int) -> Dict[str, bool]:
+    def update_prediction(self, prediction: int, true_label: int) -> dict[str, bool]:
         """
         Update error-based detectors with prediction and true label.
 
@@ -150,17 +152,17 @@ class RiverDriftDetector:
                 else:
                     # ADWIN, KSWIN don't use error directly
                     results[name] = False
-            except Exception as e:
+            except (ValueError, AttributeError, TypeError) as e:
                 print(f"Warning: Detector {name} update failed: {e}")
                 results[name] = False
         return results
 
     def update_batch(
         self,
-        scores: List[float],
-        predictions: Optional[List[int]] = None,
-        true_labels: Optional[List[int]] = None,
-    ) -> Dict[str, List[bool]]:
+        scores: list[float],
+        predictions: list[int] | None = None,
+        true_labels: list[int] | None = None,
+    ) -> dict[str, list[bool]]:
         """
         Update detectors with batch of scores/predictions.
 
@@ -189,7 +191,7 @@ class RiverDriftDetector:
 
         return all_results
 
-    def check_drift(self) -> Dict[str, bool]:
+    def check_drift(self) -> dict[str, bool]:
         """
         Check current drift status for all detectors.
 
@@ -198,7 +200,7 @@ class RiverDriftDetector:
         """
         return {name: detector.drift_detected for name, detector in self.detectors.items()}
 
-    def get_drift_details(self) -> Dict[str, Dict]:
+    def get_drift_details(self) -> dict[str, dict]:
         """
         Get detailed drift information for all detectors.
 
@@ -223,7 +225,7 @@ class RiverDriftDetector:
         self._initialize_detectors()
         self.drift_history = {name: [] for name in self.detectors}
 
-    def get_history(self) -> Dict[str, List[Dict]]:
+    def get_history(self) -> dict[str, list[dict]]:
         """Get drift history for all detectors."""
         return self.drift_history.copy()
 
@@ -245,7 +247,7 @@ class RiverDriftDetector:
                         val = getattr(detector, attr)
                         if not callable(val):
                             state['detector_states'][name][attr] = val
-                    except Exception:
+                    except (AttributeError, TypeError):
                         pass
         with open(path, 'w') as f:
             json.dump(state, f, indent=2, default=str)
@@ -277,11 +279,12 @@ class StreamingDriftMonitor:
 
     def __init__(
         self,
-        river_detectors: Optional[List[str]] = None,
+        river_detectors: list[str] | None = None,
         psi_threshold: float = 0.2,
         ks_threshold: float = 0.05,
         score_threshold: float = 0.5,
         reference_window_size: int = 1000,
+        max_feature_history: int | None = 10000,
     ):
         """
         Initialize streaming drift monitor.
@@ -292,6 +295,7 @@ class StreamingDriftMonitor:
             ks_threshold: KS threshold for score drift
             score_threshold: Binary classification threshold
             reference_window_size: Size of reference window for PSI/KS
+            max_feature_history: Maximum feature history per feature (None = unlimited)
         """
         self.river_detector = RiverDriftDetector(
             detectors=river_detectors,
@@ -301,16 +305,17 @@ class StreamingDriftMonitor:
         self.ks_threshold = ks_threshold
         self.score_threshold = score_threshold
         self.reference_window_size = reference_window_size
+        self.max_feature_history = max_feature_history
 
         # Reference data for PSI/KS
-        self.reference_scores: List[float] = []
-        self.current_scores: List[float] = []
-        self.reference_features: Dict[str, List[float]] = {}
-        self.current_features: Dict[str, List[float]] = {}
+        self.reference_scores: list[float] = []
+        self.current_scores: list[float] = []
+        self.reference_features: dict[str, list[float]] = {}
+        self.current_features: dict[str, list[float]] = {}
 
-        self.alerts_log: List[Dict] = []
+        self.alerts_log: list[dict] = []
 
-    def fit_reference(self, scores: List[float], features: Optional[Dict[str, List[float]]] = None) -> None:
+    def fit_reference(self, scores: list[float], features: dict[str, list[float]] | None = None) -> None:
         """Set reference distribution from training data."""
         self.reference_scores = scores[-self.reference_window_size:]
         if features:
@@ -321,10 +326,10 @@ class StreamingDriftMonitor:
     def update(
         self,
         score: float,
-        prediction: Optional[int] = None,
-        true_label: Optional[int] = None,
-        features: Optional[Dict[str, float]] = None,
-    ) -> Dict[str, Any]:
+        prediction: int | None = None,
+        true_label: int | None = None,
+        features: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
         """
         Update monitor with new observation.
 
@@ -361,6 +366,10 @@ class StreamingDriftMonitor:
                 if k not in self.current_features:
                     self.current_features[k] = []
                 self.current_features[k].append(v)
+                # Trim feature history to max_feature_history
+                if self.max_feature_history is not None:
+                    if len(self.current_features[k]) > self.max_feature_history:
+                        self.current_features[k] = self.current_features[k][-self.max_feature_history:]
 
         # Check PSI/KS periodically (e.g., every 100 samples)
         if len(self.current_scores) % 100 == 0 and len(self.current_scores) >= 50:
@@ -375,7 +384,7 @@ class StreamingDriftMonitor:
 
         return alerts
 
-    def _check_psi_ks(self) -> Dict[str, Dict]:
+    def _check_psi_ks(self) -> dict[str, dict]:
         """Check PSI/KS drift on accumulated current window."""
         alerts = {}
 
@@ -383,15 +392,19 @@ class StreamingDriftMonitor:
             return alerts
 
         try:
-            from src.drift_detection import population_stability_index, kolmogorov_smirnov_test
             import numpy as np
+
+            from src.drift_detection import (
+                kolmogorov_smirnov_test,
+                population_stability_index,
+            )
 
             # Score drift
             ref_scores = np.array(self.reference_scores)
             cur_scores = np.array(self.current_scores[-self.reference_window_size:])
 
             psi_val, _ = population_stability_index(ref_scores, cur_scores)
-            ks_stat, ks_p, _ = kolmogorov_smirnov_test(ref_scores, cur_scores)
+            ks_stat, _ks_p, _ = kolmogorov_smirnov_test(ref_scores, cur_scores)
 
             if psi_val > self.psi_threshold:
                 alerts['psi_score_drift'] = {
@@ -422,12 +435,12 @@ class StreamingDriftMonitor:
                                 'threshold': self.psi_threshold,
                             }
 
-        except Exception as e:
+        except (ValueError, RuntimeError, TypeError, np.linalg.LinAlgError) as e:
             print(f"PSI/KS check failed: {e}")
 
         return alerts
 
-    def check_all(self) -> Dict[str, Any]:
+    def check_all(self) -> dict[str, Any]:
         """Check all drift detectors and return comprehensive results."""
         river_drift = self.river_detector.check_drift()
         river_details = self.river_detector.get_drift_details()
@@ -464,7 +477,7 @@ class StreamingDriftMonitor:
 def create_streaming_monitor(
     psi_threshold: float = 0.2,
     ks_threshold: float = 0.05,
-    river_detectors: Optional[List[str]] = None,
+    river_detectors: list[str] | None = None,
 ) -> StreamingDriftMonitor:
     """Factory function to create configured streaming monitor."""
     return StreamingDriftMonitor(

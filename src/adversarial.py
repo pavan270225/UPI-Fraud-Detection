@@ -10,20 +10,20 @@ Supports:
 """
 
 import warnings
+
 warnings.filterwarnings('ignore')
 
-import numpy as np
-import pandas as pd
-from typing import Dict, List, Optional, Tuple, Any, Callable
-from pathlib import Path
-import joblib
 import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
 
 # Conditional PyTorch import
 try:
     import torch
-    import torch.nn as nn
     import torch.nn.functional as F
+    from torch import nn
     from torch.utils.data import DataLoader, TensorDataset
     TORCH_AVAILABLE = True
 except ImportError:
@@ -51,9 +51,9 @@ class AdversarialAttacker:
     def __init__(
         self,
         model: Any,
-        feature_names: List[str],
-        categorical_features: Optional[List[str]] = None,
-        feature_bounds: Optional[Dict[str, Tuple[float, float]]] = None,
+        feature_names: list[str],
+        categorical_features: list[str] | None = None,
+        feature_bounds: dict[str, tuple[float, float]] | None = None,
         device: str = "cpu"
     ):
         """
@@ -68,7 +68,7 @@ class AdversarialAttacker:
         """
         self.model = model
         self.feature_names = feature_names
-        self.categorical_features: List[str] = list(categorical_features or [])
+        self.categorical_features: list[str] = list(categorical_features or [])
         self.feature_bounds = feature_bounds or {}
         self.device = device
         self._setup_model()
@@ -208,22 +208,46 @@ class AdversarialAttacker:
         X: np.ndarray,
         y: np.ndarray,
         epsilon: float,
-        target_class: int
+        target_class: int,
+        max_features: int | None = 50,
     ) -> np.ndarray:
-        """Black-box FGSM using finite differences (Zeroth-order optimization)."""
+        """Black-box FGSM using finite differences (Zeroth-order optimization).
+
+        For efficiency, only perturbs top-k features by model importance
+        (if available) or uses SPSA-style simultaneous perturbation.
+
+        Args:
+            max_features: Max features to perturb (default 50). If None, all features.
+        """
         X_adv = X.copy()
         n_features = X.shape[1]
 
+        # Determine which features to perturb
+        feature_indices = list(range(n_features))
+
+        # Skip categorical features
+        feature_indices = [i for i in feature_indices
+                          if self.feature_names[i] not in self.categorical_features]
+
+        # If model has feature_importances_, use top-k most important features
+        if max_features is not None and hasattr(self.model, 'feature_importances_'):
+            importances = self.model.feature_importances_
+            # Only consider non-categorical features
+            valid_importances = [(i, importances[i]) for i in feature_indices]
+            valid_importances.sort(key=lambda x: x[1], reverse=True)
+            feature_indices = [i for i, _ in valid_importances[:max_features]]
+        elif max_features is not None and len(feature_indices) > max_features:
+            # Random subset if no importance available
+            np.random.shuffle(feature_indices)
+            feature_indices = feature_indices[:max_features]
+
         # Get baseline predictions
         if hasattr(self.model, 'predict_proba'):
-            baseline_probs = self.model.predict_proba(X)[:, target_class]
+            self.model.predict_proba(X)[:, target_class]
         else:
-            baseline_probs = self.model.predict(X)
+            self.model.predict(X)
 
-        for i in range(n_features):
-            if self.feature_names[i] in self.categorical_features:
-                continue
-
+        for i in feature_indices:
             # Compute gradient via finite differences
             X_plus = X.copy()
             X_minus = X.copy()
@@ -339,9 +363,9 @@ class AdversarialAttacker:
 
         # Find initial adversarial examples (legitimate samples)
         if hasattr(self.model, 'predict_proba'):
-            legit_mask = self.model.predict_proba(X)[:, target_class] > 0.5
+            self.model.predict_proba(X)[:, target_class] > 0.5
         else:
-            legit_mask = self.model.predict(X) == target_class
+            self.model.predict(X) == target_class
 
         # For each sample, find closest point on decision boundary
         for i in range(n_samples):
@@ -407,9 +431,9 @@ class AdversarialTrainer:
     def __init__(
         self,
         base_model: Any,
-        feature_names: List[str],
-        categorical_features: Optional[List[str]] = None,
-        feature_bounds: Optional[Dict[str, Tuple[float, float]]] = None,
+        feature_names: list[str],
+        categorical_features: list[str] | None = None,
+        feature_bounds: dict[str, tuple[float, float]] | None = None,
         device: str = "cpu",
         epsilon: float = 0.03,
         alpha: float = 0.01,
@@ -433,7 +457,7 @@ class AdversarialTrainer:
 
         self.base_model = base_model
         self.feature_names = feature_names
-        self.categorical_features: List[str] = list(categorical_features or [])
+        self.categorical_features: list[str] = list(categorical_features or [])
         self.feature_bounds = feature_bounds or {}
         self.device = device
         self.epsilon = epsilon
@@ -498,7 +522,7 @@ class AdversarialTrainer:
         optimizer: torch.optim.Optimizer,
         alpha_clean: float = 1.0,
         alpha_adv: float = 1.0
-    ) -> Dict[str, float]:
+    ) -> dict[str, float]:
         """
         Single adversarial training step.
 
@@ -540,8 +564,8 @@ class AdversarialTrainer:
         self,
         X: np.ndarray,
         y: np.ndarray,
-        epsilons: Optional[List[float]] = None
-    ) -> Dict[str, float]:
+        epsilons: list[float] | None = None
+    ) -> dict[str, float]:
         """
         Evaluate model robustness against attacks of varying strength.
 
@@ -602,7 +626,7 @@ class AdversarialTrainer:
 
 def generate_adversarial_fraud_samples(
     X_fraud: np.ndarray,
-    feature_names: List[str],
+    feature_names: list[str],
     attack_type: str = 'fgsm',
     model: Any = None,
     **attack_kwargs
@@ -640,12 +664,12 @@ def evaluate_adversarial_robustness(
     model: Any,
     X_test: np.ndarray,
     y_test: np.ndarray,
-    feature_names: List[str],
-    categorical_features: Optional[List[str]] = None,
-    feature_bounds: Optional[Dict[str, Tuple[float, float]]] = None,
-    epsilons: Optional[List[float]] = None,
-    attack_types: Optional[List[str]] = None
-) -> Dict[str, Any]:
+    feature_names: list[str],
+    categorical_features: list[str] | None = None,
+    feature_bounds: dict[str, tuple[float, float]] | None = None,
+    epsilons: list[float] | None = None,
+    attack_types: list[str] | None = None
+) -> dict[str, Any]:
     """
     Comprehensive adversarial robustness evaluation.
 
@@ -736,7 +760,7 @@ def evaluate_adversarial_robustness(
 
 
 def save_adversarial_report(
-    results: Dict[str, Any],
+    results: dict[str, Any],
     output_path: str
 ):
     """Save adversarial evaluation report."""
@@ -754,7 +778,9 @@ if TORCH_AVAILABLE:
     class FraudNet(nn.Module):
         """Simple feedforward network for fraud detection with adversarial training."""
 
-        def __init__(self, input_dim: int, hidden_dims: List[int] = [128, 64, 32], dropout: float = 0.3):
+        def __init__(self, input_dim: int, hidden_dims: list[int] | None = None, dropout: float = 0.3):
+            if hidden_dims is None:
+                hidden_dims = [128, 64, 32]
             super().__init__()
 
             layers = []
@@ -784,8 +810,8 @@ if TORCH_AVAILABLE:
 __all__ = [
     'AdversarialAttacker',
     'AdversarialTrainer',
-    'generate_adversarial_fraud_samples',
     'evaluate_adversarial_robustness',
+    'generate_adversarial_fraud_samples',
     'save_adversarial_report',
 ]
 

@@ -5,21 +5,22 @@ Implements Population Stability Index (PSI) and Kolmogorov-Smirnov (KS) tests
 for label-free drift monitoring on features and model scores.
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
-from collections import deque
 import json
 import threading
+import warnings
+from collections import deque
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from scipy import stats
-import warnings
+
 warnings.filterwarnings('ignore')
 
 
 class DriftDetectionError(Exception):
     """Raised when drift detection fails."""
-    pass
 
 
 def population_stability_index(
@@ -27,7 +28,7 @@ def population_stability_index(
     current: np.ndarray,
     bins: int = 10,
     bin_method: str = 'quantile',
-) -> Tuple[float, Dict]:
+) -> tuple[float, dict]:
     """
     Calculate Population Stability Index (PSI) between reference and current distributions.
 
@@ -95,7 +96,7 @@ def population_stability_index(
 def kolmogorov_smirnov_test(
     reference: np.ndarray,
     current: np.ndarray,
-) -> Tuple[float, float, Dict]:
+) -> tuple[float, float, dict]:
     """
     Two-sample Kolmogorov-Smirnov test.
 
@@ -131,10 +132,10 @@ def kolmogorov_smirnov_test(
 def psi_on_dataframe(
     reference_df: pd.DataFrame,
     current_df: pd.DataFrame,
-    columns: Optional[List[str]] = None,
+    columns: list[str] | None = None,
     bins: int = 10,
     bin_method: str = 'quantile',
-) -> Dict[str, Dict[str, Any]]:
+) -> dict[str, dict[str, Any]]:
     """
     Calculate PSI for multiple columns.
 
@@ -151,7 +152,7 @@ def psi_on_dataframe(
     if columns is None:
         columns = reference_df.select_dtypes(include=[np.number]).columns.tolist()
 
-    results: Dict[str, Dict[str, Any]] = {}
+    results: dict[str, dict[str, Any]] = {}
     for col in columns:
         if col not in reference_df.columns or col not in current_df.columns:
             results[col] = {'error': 'Column not in both dataframes'}
@@ -170,6 +171,7 @@ def psi_on_dataframe(
                 'alert': psi_val > 0.2,  # Standard threshold
             }
         except Exception as e:
+            # Broad catch intentional: tests verify any exception is caught and recorded
             results[col] = {'error': str(e)}
 
     return results
@@ -195,16 +197,18 @@ class DriftMonitor:
         bins: int = 10,
         bin_method: str = 'quantile',
         max_alerts: int = 10000,
+        max_age_days: int | None = None,
     ):
         self.psi_threshold = psi_threshold
         self.ks_threshold = ks_threshold
         self.bins = bins
         self.bin_method = bin_method
         self.max_alerts = max_alerts
+        self.max_age_days = max_age_days
 
         self.reference_data = None
-        self.feature_cols: Optional[List[str]] = None
-        self.score_col: Optional[str] = None
+        self.feature_cols: list[str] | None = None
+        self.score_col: str | None = None
         self.fitted = False
         # Use deque for automatic pruning of old alerts
         self.alerts_log: deque = deque(maxlen=max_alerts)
@@ -213,8 +217,8 @@ class DriftMonitor:
     def fit(
         self,
         reference_data: pd.DataFrame,
-        feature_cols: List[str],
-        score_col: Optional[str] = None,
+        feature_cols: list[str],
+        score_col: str | None = None,
     ) -> 'DriftMonitor':
         """
         Fit on reference (training) data.
@@ -233,8 +237,8 @@ class DriftMonitor:
     def check(
         self,
         current_data: pd.DataFrame,
-        timestamp: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        timestamp: str | None = None,
+    ) -> dict[str, Any]:
         """
         Check for drift on current data.
 
@@ -251,7 +255,7 @@ class DriftMonitor:
         if timestamp is None:
             timestamp = pd.Timestamp.now().isoformat()
 
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             'timestamp': timestamp,
             'features': {},
             'score': {},
@@ -297,8 +301,8 @@ class DriftMonitor:
                 ref_scores = self.reference_data[self.score_col].values
                 cur_scores = current_data[self.score_col].values
 
-                psi_val, psi_details = population_stability_index(ref_scores, cur_scores, bins=self.bins, bin_method=self.bin_method)
-                ks_stat, ks_p, ks_details = kolmogorov_smirnov_test(ref_scores, cur_scores)
+                psi_val, _psi_details = population_stability_index(ref_scores, cur_scores, bins=self.bins, bin_method=self.bin_method)
+                ks_stat, ks_p, _ks_details = kolmogorov_smirnov_test(ref_scores, cur_scores)
 
                 score_alert = (psi_val > self.psi_threshold) or (ks_stat > self.ks_threshold)
 
@@ -321,21 +325,40 @@ class DriftMonitor:
 
         # Log alerts (thread-safe)
         with self._lock:
+            self._prune_old_alerts()
             for alert in results['alerts']:
                 self.alerts_log.append(alert)
 
         return results
 
+    def _prune_old_alerts(self) -> None:
+        """Remove alerts older than max_age_days (if configured)."""
+        if self.max_age_days is None:
+            return
+        cutoff = pd.Timestamp.now() - pd.Timedelta(days=self.max_age_days)
+        while self.alerts_log:
+            try:
+                alert_ts = pd.Timestamp(self.alerts_log[0].get('timestamp', ''))
+                if alert_ts < cutoff:
+                    self.alerts_log.popleft()
+                else:
+                    break
+            except (ValueError, KeyError):
+                break
+
     def get_alerts_log(self) -> pd.DataFrame:
         """Get alerts log as DataFrame (thread-safe)."""
         with self._lock:
+            self._prune_old_alerts()
             if not self.alerts_log:
                 return pd.DataFrame(columns=['type', 'column', 'metric', 'value', 'threshold', 'timestamp'])
-            return pd.DataFrame(self.alerts_log)
+            # Copy deque to list under lock, then release lock for DataFrame construction
+            alerts_copy = list(self.alerts_log)
+        return pd.DataFrame(alerts_copy)
 
     def save_alerts(self, path: Path) -> None:
         """Save alerts log to CSV (thread-safe)."""
-        df = self.get_alerts_log()
+        df = self.get_alerts_log()  # No lock held during I/O
         path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(path, index=False)
 
@@ -356,12 +379,12 @@ class DriftMonitor:
 
 def detect_drift_rolling(
     data: pd.DataFrame,
-    feature_cols: List[str],
+    feature_cols: list[str],
     time_col: str,
     window_size: int = 7,  # days
     step_size: int = 1,    # days
     psi_threshold: float = 0.2,
-    score_col: Optional[str] = None,
+    score_col: str | None = None,
 ) -> pd.DataFrame:
     """
     Rolling window drift detection over time.
@@ -413,7 +436,7 @@ def detect_drift_rolling(
     return pd.DataFrame(results)
 
 
-def alert_key(alert: Dict) -> str:
+def alert_key(alert: dict) -> str:
     """Generate a stable key for a drift alert from its fields.
 
     Two alerts that share type/column/metric and agree on value to 4
@@ -436,7 +459,7 @@ def alert_key(alert: Dict) -> str:
     return f"{alert_type}|{column}|{metric}|{value:.4f}"
 
 
-def summarize_drift_alerts(drift_results: list) -> Dict:
+def summarize_drift_alerts(drift_results: list) -> dict:
     """Aggregate drift alerts across multiple check results.
 
     Args:
@@ -462,13 +485,13 @@ def summarize_drift_alerts(drift_results: list) -> Dict:
     feature_alerts = [a for a in all_alerts if a.get("type") == "feature_drift"]
     score_alerts = [a for a in all_alerts if "score_drift" in a.get("type", "")]
 
-    feature_counts: Dict[str, int] = {}
+    feature_counts: dict[str, int] = {}
     for a in feature_alerts:
         feature_counts[a.get("column", "unknown")] = (
             feature_counts.get(a.get("column", "unknown"), 0) + 1
         )
 
-    type_counts: Dict[str, int] = {}
+    type_counts: dict[str, int] = {}
     for a in all_alerts:
         type_counts[a.get("type", "unknown")] = type_counts.get(a.get("type", "unknown"), 0) + 1
 
@@ -525,10 +548,10 @@ def generate_drift_report(
 
 
 def should_retrain_from_drift(
-    drift_result: Dict,
+    drift_result: dict,
     psi_threshold: float = 0.2,
     ks_threshold: float = 0.05,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Determine if retraining should be triggered from a drift result.
 
     Args:

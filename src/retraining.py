@@ -7,14 +7,15 @@ Implements three retraining strategies:
 3. Drift-triggered - retrain when drift detected
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Any, Callable, Tuple
 import json
-import numpy as np
-import pandas as pd
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,8 +31,8 @@ class RetrainingConfig:
     max_model_age_days: int = 90  # force retrain after this
     # Online strategy parameters
     online_model_type: str = 'adaptive_random_forest'  # 'logistic_regression', 'adaptive_random_forest', 'hoeffding_tree'
-    online_class_weight: Optional[Dict[int, float]] = None
-    online_categorical_features: Optional[List[str]] = None
+    online_class_weight: dict[int, float] | None = None
+    online_categorical_features: list[str] | None = None
     online_use_class_balancer: bool = False
     online_eval_interval: int = 500
     online_performance_threshold: float = 0.95
@@ -45,7 +46,7 @@ class RetrainingEvent:
     model_name: str
     train_window_days: int
     train_samples: int
-    val_metrics: Dict[str, float]
+    val_metrics: dict[str, float]
     previous_model_age_days: int
 
 
@@ -56,7 +57,7 @@ class ModelVersion:
     timestamp: str
     model_name: str
     trigger: str
-    metrics: Dict[str, float]
+    metrics: dict[str, float]
     file_path: str
     is_active: bool = False
 
@@ -69,16 +70,14 @@ class RetrainingStrategy(ABC):
         self,
         current_day: int,
         last_retrain_day: int,
-        drift_result: Optional[Dict] = None,
+        drift_result: dict | None = None,
         model_age_days: int = 0,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Return (should_retrain, trigger_reason)."""
-        pass
 
     @abstractmethod
     def get_name(self) -> str:
         """Return strategy name."""
-        pass
 
 
 class StaticStrategy(RetrainingStrategy):
@@ -145,9 +144,9 @@ class OnlineStrategy(RetrainingStrategy):
     def __init__(
         self,
         model_type: str = 'adaptive_random_forest',
-        class_weight: Optional[Dict[int, float]] = None,
+        class_weight: dict[int, float] | None = None,
         drift_detector=None,
-        categorical_features: Optional[List[str]] = None,
+        categorical_features: list[str] | None = None,
         eval_interval: int = 500,
         performance_threshold: float = 0.95,
         **model_params,
@@ -172,8 +171,8 @@ class OnlineStrategy(RetrainingStrategy):
         self.performance_threshold = performance_threshold
         self.model_params = model_params
 
-        self.online_retrainer: Optional[Any] = None
-        self.last_eval_pr_auc: Optional[float] = None
+        self.online_retrainer: Any | None = None
+        self.last_eval_pr_auc: float | None = None
 
     def initialize(self):
         """Initialize the online retrainer."""
@@ -226,7 +225,7 @@ class OnlineStrategy(RetrainingStrategy):
             self.initialize()
         return self.online_retrainer.get_model()
 
-    def process_sample(self, x: Dict[str, float], y: int, score: Optional[float] = None) -> Dict[str, Any]:
+    def process_sample(self, x: dict[str, float], y: int, score: float | None = None) -> dict[str, Any]:
         """Process a single sample through the online model."""
         if self.online_retrainer is None:
             self.initialize()
@@ -250,15 +249,15 @@ class RetrainingOrchestrator:
 
     def __init__(self, config: RetrainingConfig):
         self.config = config
-        self.strategies: Dict[str, RetrainingStrategy] = {}
-        self.retraining_history: List[RetrainingEvent] = []
-        self.current_model: Optional[Any] = None
-        self.current_model_name: Optional[str] = None
-        self.last_retrain_day: Optional[int] = None
+        self.strategies: dict[str, RetrainingStrategy] = {}
+        self.retraining_history: list[RetrainingEvent] = []
+        self.current_model: Any | None = None
+        self.current_model_name: str | None = None
+        self.last_retrain_day: int | None = None
         # Model versioning
         self.models_dir: Path = PROJECT_ROOT / "models" / "versions"
-        self.versions: List[ModelVersion] = []
-        self.active_version_id: Optional[str] = None
+        self.versions: list[ModelVersion] = []
+        self.active_version_id: str | None = None
         self._load_version_registry()
 
     def add_strategy(self, name: str, strategy: RetrainingStrategy):
@@ -268,8 +267,8 @@ class RetrainingOrchestrator:
     def check_retrain(
         self,
         current_day: int,
-        drift_result: Optional[Dict] = None,
-    ) -> Tuple[bool, str, str]:
+        drift_result: dict | None = None,
+    ) -> tuple[bool, str, str]:
         """
         Check if any strategy wants to retrain.
 
@@ -346,10 +345,15 @@ class RetrainingOrchestrator:
 
         # Save versioned model to disk
         from src.models import save_model as _save_model
+        import time
+        import uuid
+        from datetime import timezone
 
         self.models_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        version_id = f"{model_name}_{ts}"
+        # Human-readable, sortable, unique version ID: YYYYMMDD_HHMMSS_mmm_UUID
+        ts = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')[:-3]
+        short_uuid = uuid.uuid4().hex[:8]
+        version_id = f"{model_name}_{ts}_{short_uuid}"
         model_path = self.models_dir / f"{version_id}.joblib"
         version_metadata = {
             "version_id": version_id,
@@ -459,16 +463,16 @@ class RetrainingOrchestrator:
                         is_active=v.get("is_active", False),
                     )
                 )
-        except Exception:  # noqa: BLE001
+        except (json.JSONDecodeError, KeyError, TypeError, OSError):
             # If the registry is corrupted, start fresh rather than crash.
             self.versions = []
             self.active_version_id = None
 
-    def list_versions(self) -> List[ModelVersion]:
+    def list_versions(self) -> list[ModelVersion]:
         """Return all saved model versions, newest first."""
         return sorted(self.versions, key=lambda v: v.timestamp, reverse=True)
 
-    def get_active_version(self) -> Optional[ModelVersion]:
+    def get_active_version(self) -> ModelVersion | None:
         """Return the currently active model version, or None."""
         if self.active_version_id is None:
             return None
@@ -477,7 +481,7 @@ class RetrainingOrchestrator:
                 return v
         return None
 
-    def get_version(self, version_id: str) -> Optional[ModelVersion]:
+    def get_version(self, version_id: str) -> ModelVersion | None:
         """Return a specific model version by ID, or None if not found."""
         for v in self.versions:
             if v.version_id == version_id:
@@ -533,7 +537,7 @@ class RetrainingOrchestrator:
     def compare_strategies(
         self,
         data: pd.DataFrame,
-        feature_cols: List[str],
+        feature_cols: list[str],
         time_col: str,
         train_fn: Callable,
         train_window_days: int = 30,
@@ -555,7 +559,7 @@ class RetrainingOrchestrator:
             'drift_triggered': DriftTriggeredStrategy(self.config.psi_threshold, self.config.ks_threshold),
         }
 
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
 
         for strategy_name, strategy in strategies.items():
             print(f"\nSimulating {strategy_name} strategy...")
@@ -646,8 +650,8 @@ def create_retraining_orchestrator(
     ks_threshold: float = 0.05,
     # Online strategy parameters
     online_model_type: str = 'adaptive_random_forest',
-    online_class_weight: Optional[Dict[int, float]] = None,
-    online_categorical_features: Optional[List[str]] = None,
+    online_class_weight: dict[int, float] | None = None,
+    online_categorical_features: list[str] | None = None,
     online_eval_interval: int = 500,
     online_performance_threshold: float = 0.95,
 ) -> RetrainingOrchestrator:

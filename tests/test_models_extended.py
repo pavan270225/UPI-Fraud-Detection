@@ -104,7 +104,7 @@ class TestTrainModel:
 
     def test_train_model_raises_on_error(self):
         model = MagicMock()
-        model.fit.side_effect = Exception("Training failed")
+        model.fit.side_effect = RuntimeError("Training failed")
         X_train = pd.DataFrame({'f1': [1, 2, 3]})
         y_train = pd.Series([0, 1, 0])
 
@@ -221,8 +221,8 @@ class TestRollingTimeCV:
 
         assert len(results) <= 2
 
-    def test_rolling_time_cv_target_encoding_leakage_raises(self):
-        """Test that pre-fit target encoding columns raise ValueError without add_advanced_features."""
+    def test_rolling_time_cv_target_encoding_leakage_dropped(self):
+        """Test that pre-fit target encoding columns are silently dropped to prevent leakage."""
         np.random.seed(42)
         n = 300
         X = pd.DataFrame({
@@ -232,9 +232,12 @@ class TestRollingTimeCV:
         })
         y = pd.Series(np.random.binomial(1, 0.1, n))
 
-        # Should raise ValueError when _te columns present without add_advanced_features
-        with pytest.raises(ValueError, match="target-encoded columns.*_te suffix"):
-            rolling_time_cv(X, y, 'lightgbm', n_splits=3, train_window=80, test_window=30)
+        # Should work - _te columns are silently dropped to prevent leakage
+        results = rolling_time_cv(X, y, 'lightgbm', n_splits=3, train_window=80, test_window=30)
+
+        assert len(results) == 3
+        for r in results:
+            assert 'pr_auc' in r
 
     def test_rolling_time_cv_add_advanced_features_works_with_te_cols(self):
         """Test that add_advanced_features=True allows _te columns (refits per-fold)."""

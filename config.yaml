@@ -19,13 +19,13 @@ drift:
   ref_days: 7
   cur_days: 7
   score_col: null
+  psi_threshold: 0.2
+  ks_threshold: 0.05
 
 # River-based streaming concept drift detection
 river_drift:
   detectors: ['adwin', 'ddm', 'eddm', 'hddm_a', 'hddm_w', 'kswin']
   ref_size: 1000
-  psi_threshold: 0.2
-  ks_threshold: 0.05
   score_threshold: 0.5
 
 # Online/Incremental learning
@@ -40,8 +40,6 @@ retrain:
   train_ratio: 0.7
   val_ratio: 0.15
   test_ratio: 0.15
-  psi_threshold: 0.2
-  ks_threshold: 0.05
   force: false
 
 evaluate:

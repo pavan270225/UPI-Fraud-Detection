@@ -5,12 +5,12 @@ Provides per-instance explanations (TreeSHAP) and global feature importance trac
 over time windows to correlate with drift alerts.
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any, Union
-import json
+import warnings
+from typing import Any
+
 import numpy as np
 import pandas as pd
-import warnings
+
 warnings.filterwarnings('ignore')
 
 try:
@@ -23,7 +23,6 @@ except ImportError:
 
 class SHAPExplainerError(Exception):
     """Raised when SHAP explanation fails."""
-    pass
 
 
 class SHAPExplainer:
@@ -33,7 +32,7 @@ class SHAPExplainer:
         self,
         model: Any,
         X_background: pd.DataFrame,
-        feature_names: Optional[List[str]] = None,
+        feature_names: list[str] | None = None,
         max_background: int = 1000,
     ):
         if not SHAP_AVAILABLE:
@@ -47,13 +46,13 @@ class SHAPExplainer:
 
         self.X_background = X_background
         self.explainer = shap.TreeExplainer(model, X_background)
-        self.importance_history: List[Dict[str, Any]] = []
+        self.importance_history: list[dict[str, Any]] = []
 
     def explain_instance(
         self,
         X_instance: pd.DataFrame,
         max_display: int = 20,
-    ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
+    ) -> dict[str, Any] | list[dict[str, Any]]:
         """Explain a single instance (or batch)."""
         if isinstance(X_instance, pd.Series):
             X_instance = X_instance.to_frame().T
@@ -93,10 +92,11 @@ class SHAPExplainer:
         X_batch: pd.DataFrame,
         max_samples: int = 1000,
     ) -> np.ndarray:
-        """Get SHAP values for a batch."""
-        if len(X_batch) > max_samples:
-            X_batch = X_batch.sample(n=max_samples, random_state=42)
+        """Get SHAP values for a batch.
 
+        Note: If X_batch is larger than max_samples, it should already be sampled
+        by the caller to ensure reproducibility.
+        """
         X_batch = X_batch[self.feature_names]
         shap_values = self.explainer.shap_values(X_batch)
 
@@ -110,8 +110,17 @@ class SHAPExplainer:
         X_data: pd.DataFrame,
         max_samples: int = 1000,
     ) -> pd.DataFrame:
-        """Calculate global feature importance (mean |SHAP|)."""
-        shap_values = self.explain_batch(X_data, max_samples)
+        """Calculate global feature importance (mean |SHAP|).
+
+        Samples once for reproducibility.
+        """
+        # Sample once for reproducibility
+        if len(X_data) > max_samples:
+            X_sampled = X_data.sample(n=max_samples, random_state=42)
+        else:
+            X_sampled = X_data
+
+        shap_values = self.explain_batch(X_sampled, max_samples)
 
         mean_abs = np.mean(np.abs(shap_values), axis=0)
         std_shap = np.std(shap_values, axis=0)
@@ -129,8 +138,8 @@ class SHAPExplainer:
     def track_importance_drift(
         self,
         importance_df: pd.DataFrame,
-        timestamp: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        timestamp: str | None = None,
+    ) -> dict[str, Any]:
         """Track feature importance over time and detect drift."""
         if timestamp is None:
             timestamp = pd.Timestamp.now().isoformat()
